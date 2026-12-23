@@ -1,0 +1,270 @@
+name: Multi-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Unit & Integration Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run pytest
+        run: pytest -q
+
+  build-windows:
+    name: Build Windows x64 (Setup + Portable)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Determine release version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $num = $tag.TrimStart('v')
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "num=$num" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+      - name: Build Windows portable directory
+        run: python scripts/build_portable.py --lite
+      - name: Smoke test frozen Windows exe
+        shell: pwsh
+        run: |
+          $chk = "$PWD\win_check.json"
+          $p = Start-Process -FilePath "$PWD\dist\织办工作台\织办工作台.exe" `
+            -ArgumentList "--headless-check","--port","8780","--check-file",$chk `
+            -WorkingDirectory "$PWD\dist\织办工作台" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Windows exe headless check failed with code $($p.ExitCode)" }
+          Get-Content $chk
+          Remove-Item -Force -Recurse -ErrorAction SilentlyContinue "dist\织办工作台\runs","dist\织办工作台\user_recipes","dist\织办工作台\workbench.log"
+      - name: Package Windows Lite Portable ZIP & Setup EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\release | Out-Null
+          $zipOut = "dist\release\OfficeWorkbench-${{ steps.ver.outputs.tag }}-Windows-x64-Lite-Portable.zip"
+          7z a -tzip -mx=5 $zipOut "dist\织办工作台"
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          $isccPath = if ($iscc) { $iscc.Source } elseif (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" } else { "" }
+          if (-not $isccPath) {
+            choco install innosetup -y --no-progress
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $isccPath "/DMyAppVersion=${{ steps.ver.outputs.num }}" "packaging\installer.iss"
+          Get-ChildItem dist\release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/release/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }}) DMG
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Determine release version
+        id: ver
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+      - name: Generate icons & build macOS .app
+        run: |
+          python packaging/make_icon.py
+          python -m PyInstaller --noconfirm --clean packaging/office_workbench.spec
+      - name: Smoke test frozen macOS .app binary
+        run: |
+          ./dist/OfficeWorkbench.app/Contents/MacOS/OfficeWorkbench --headless-check --port 8781 --check-file mac_check.json
+          cat mac_check.json
+      - name: Package macOS DMG
+        run: |
+          mkdir -p dist/dmg_stage dist/release
+          cp -R dist/OfficeWorkbench.app dist/dmg_stage/
+          ln -s /Applications dist/dmg_stage/Applications
+          DMG_OUT="dist/release/OfficeWorkbench-${{ steps.ver.outputs.tag }}-macOS-${{ matrix.arch }}.dmg"
+          for i in 1 2 3; do
+            hdiutil create -volname "OfficeWorkbench" -srcfolder dist/dmg_stage -ov -format UDZO "$DMG_OUT" && break
+            sleep 3
+          done
+          ls -lh "$DMG_OUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/release/*.dmg
+
+  build-linux:
+    name: Build Linux x64 (tar.gz + .deb)
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tk runtime for optional GUI launcher
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk dpkg-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Determine release version
+        id: ver
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "num=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Install dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+      - name: Generate icons & build Linux portable bundle
+        run: |
+          python packaging/make_icon.py
+          python -m PyInstaller --noconfirm --clean packaging/office_workbench.spec
+      - name: Smoke test frozen Linux binary
+        run: |
+          ./dist/office-workbench/office-workbench --headless-check --port 8782 --check-file linux_check.json
+          cat linux_check.json
+          rm -rf dist/office-workbench/runs dist/office-workbench/user_recipes dist/office-workbench/workbench.log
+      - name: Package Linux tar.gz and .deb
+        run: |
+          mkdir -p dist/release
+          TAG="${{ steps.ver.outputs.tag }}"
+          VER="${{ steps.ver.outputs.num }}"
+
+          # 1. Portable tar.gz
+          cp packaging/app.png dist/office-workbench/office-workbench.png
+          cat > dist/office-workbench/start.sh <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          exec "$DIR/office-workbench" "$@"
+          EOF
+          chmod +x dist/office-workbench/start.sh dist/office-workbench/office-workbench
+          tar -C dist -czf "dist/release/OfficeWorkbench-${TAG}-Linux-x64.tar.gz" office-workbench
+
+          # 2. Debian / Ubuntu .deb package
+          DEB_ROOT="dist/deb_pkg"
+          mkdir -p "$DEB_ROOT/DEBIAN" \
+                   "$DEB_ROOT/opt/office-workbench" \
+                   "$DEB_ROOT/usr/local/bin" \
+                   "$DEB_ROOT/usr/share/applications" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps"
+          cp -a dist/office-workbench/. "$DEB_ROOT/opt/office-workbench/"
+          ln -s /opt/office-workbench/office-workbench "$DEB_ROOT/usr/local/bin/office-workbench"
+          cp packaging/app.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/office-workbench.png"
+
+          cat > "$DEB_ROOT/usr/share/applications/office-workbench.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=OfficeWorkbench (织办工作台)
+          Comment=Local, offline, deterministic non-AI Word/PPT/Excel automation workbench
+          Exec=/opt/office-workbench/office-workbench
+          Icon=office-workbench
+          Terminal=false
+          Type=Application
+          Categories=Office;Utility;
+          EOF
+
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: office-workbench
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: FuzzyLogic112 <136941028+FuzzyLogic112@users.noreply.github.com>
+          Description: Local, offline, non-AI Word / PPT / Excel automation workbench
+           Purely local, rule-driven Office automation suite with Apple Ice-Mist Web UI,
+           customizable Theme Studio, Excel/CSV batch engine, Word/PPT template rendering,
+           and declarative YAML workflows.
+          EOF
+
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "dist/release/office-workbench_${VER}_amd64.deb"
+          ls -lh dist/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/release/*
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Determine release tag
+        id: ver
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "OfficeWorkbench ${{ steps.ver.outputs.tag }}（织办工作台 · 多端免安装版）"
+          generate_release_notes: true
+          body: |
+            ## 织办工作台 · OfficeWorkbench ${{ steps.ver.outputs.tag }}
+
+            纯本地、**零 AI**、确定性的 Word / PPT / Excel 办公自动化工作台（苹果旗舰「丝滑冰雾」界面 + 自定义配色工坊 + 本地 Web / CLI 双引擎）。
+
+            ### 多端安装包下载指引
+
+            | 操作系统 | 推荐安装包 | 说明 |
+            | --- | --- | --- |
+            | **Windows x64（全内置免安装）** | `OfficeWorkbench-${{ steps.ver.outputs.tag }}-Windows-x64-Full-Portable.zip` | **最推荐非技术用户**：已内置 Python 3.13 + 全部依赖 + 便携 LibreOffice，解压后双击 `织办工作台.exe` 即用（离线 PDF 转换开箱即用） |
+            | **Windows x64（安装向导）** | `OfficeWorkbench-${{ steps.ver.outputs.tag }}-Windows-x64-Setup.exe` | 标准 Windows 安装向导（含开始菜单/桌面快捷方式与卸载入口） |
+            | **Windows x64（精简便携版）** | `OfficeWorkbench-${{ steps.ver.outputs.tag }}-Windows-x64-Lite-Portable.zip` | 不含 LibreOffice，体积更小，Excel/Word/PPT 核心自动化全可用 |
+            | **macOS Apple Silicon (M1–M4)** | `OfficeWorkbench-${{ steps.ver.outputs.tag }}-macOS-arm64.dmg` | 原生 `OfficeWorkbench.app`，拖入 `Applications` 后双击启动 |
+            | **macOS Intel (x86_64)** | `OfficeWorkbench-${{ steps.ver.outputs.tag }}-macOS-x64.dmg` | 原生 `OfficeWorkbench.app`，拖入 `Applications` 后双击启动 |
+            | **Ubuntu / Debian Linux** | `office-workbench_*.deb` | `sudo apt install ./office-workbench_*.deb` 安装后可在应用菜单直接启动 |
+            | **通用 Linux x64** | `OfficeWorkbench-${{ steps.ver.outputs.tag }}-Linux-x64.tar.gz` | 解压后运行 `./start.sh` 启动 |
+
+            > 首次打开若触发系统未知开发者提示：Windows 点「更多信息 → 仍要运行」；macOS 右键 App 点「打开」（或执行 `xattr -cr /Applications/OfficeWorkbench.app`）。
+            > 校验文件完整性请核对 `SHA256SUMS.txt`。
+          files: |
+            release-assets/*

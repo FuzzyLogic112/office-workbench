@@ -1,0 +1,7 @@
+# Ensure GitHub Linguist accurately reports core application languages
+docs/** linguist-documentation
+recipes/** linguist-documentation
+packaging/*.iss linguist-documentation
+packaging/*.spec linguist-documentation
+*.bat linguist-documentation
+*.sh linguist-documentation

@@ -63,7 +63,7 @@
 
 - [ ] **Step 1: Initialize git repo and create `pyproject.toml`, `.gitignore`, and package skeleton**
 
-Initialize `git init` in `d:\Downloads\Antigravity--project\office-workbench`, write `pyproject.toml` with setuptools src-layout (`office_workbench`), runtime dependencies from spec Section 3 (excluding `PyMuPDF`), `[project.scripts] officewb = "office_workbench.cli.main:cli"`, and `.gitignore` ignoring `runs/`, `user_recipes/`, `__pycache__/`, `.pytest_cache/`, `*.egg-info/`, `demo_data/`. Install editable (`pip install -e . --no-build-isolation --no-deps`).
+Initialize `git init` in `<workspace>/office-workbench`, write `pyproject.toml` with setuptools src-layout (`office_workbench`), runtime dependencies from spec Section 3 (excluding `PyMuPDF`), `[project.scripts] officewb = "office_workbench.cli.main:cli"`, and `.gitignore` ignoring `runs/`, `user_recipes/`, `__pycache__/`, `.pytest_cache/`, `*.egg-info/`, `demo_data/`. Install editable (`pip install -e . --no-build-isolation --no-deps`).
 
 - [ ] **Step 2: Write the failing tests in `tests/test_sandbox_and_models.py`**
 
