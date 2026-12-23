@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import os
 import shutil
 import threading
+import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -27,12 +30,17 @@ class JobManager:
     def _load_existing_runs(self) -> None:
         if not self.config.runs_dir.exists():
             return
+        loaded: list[RunReport] = []
         for report_file in sorted(self.config.runs_dir.glob("*/run_report.json")):
             try:
-                rep = RunReport.model_validate_json(report_file.read_text(encoding="utf-8"))
-                self._reports[rep.run_id] = rep
+                loaded.append(RunReport.model_validate_json(report_file.read_text(encoding="utf-8")))
             except Exception:
                 continue
+        with self._lock:
+            for rep in loaded:
+                # Never overwrite live in-memory state (queued/running/finished) with stale disk snapshot
+                if rep.run_id not in self._reports:
+                    self._reports[rep.run_id] = rep
 
     def create_sandbox(self, action: str) -> RunSandbox:
         return RunSandbox.create(self.config.runs_dir, action)
@@ -59,6 +67,7 @@ class JobManager:
             with self._lock:
                 running = initial.model_copy(update={"status": "running"})
                 self._reports[sandbox.run_id] = running
+            sandbox.save_report(running)
             try:
                 rep = fn()
                 if pre_warnings:
@@ -130,13 +139,13 @@ class JobManager:
             if zips:
                 return zips[0]
             raise HTTPException(status_code=404, detail="该任务暂无可打包产物")
-        sb = RunSandbox(run_dir, run_id=run_id, action=rep.action)
         bundle_path = run_dir / "tmp" / f"{safe_run}_bundle.zip"
-        import zipfile
-
-        with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        bundle_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_zip = bundle_path.parent / f".bundle_{uuid.uuid4().hex[:8]}.zip.tmp"
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for p in non_zip:
                 zf.write(p, arcname=p.name)
+        os.replace(tmp_zip, bundle_path)
         return bundle_path
 
     def delete(self, run_id: str) -> bool:
@@ -163,7 +172,20 @@ async def stage_upload_file(
     subdir: str = "",
 ) -> Path:
     filename = upload.filename or "upload.bin"
-    data = await upload.read()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > config.max_upload_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"文件 {filename} 超出大小限制（最大 {config.max_upload_bytes // (1024 * 1024)} MB）",
+            )
+        chunks.append(chunk)
+    data = b"".join(chunks)
     try:
         return sandbox.stage_upload(
             filename,

@@ -98,7 +98,14 @@ async def api_run_pipeline(request: Request, recipe_id: str):
         try:
             str_map = json.loads(str(form["string_inputs_json"]) or "{}")
             if isinstance(str_map, dict):
-                inputs_payload.update(str_map)
+                for k, v in str_map.items():
+                    in_spec = spec.inputs.get(k)
+                    if in_spec is None or in_spec.type != "string":
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"输入项「{k}」要求上传文件或未声明为文本参数，禁止通过字符串传入宿主机路径",
+                        )
+                    inputs_payload[k] = str(v)
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail=f"字符串输入 JSON 无效：{exc}") from exc
 
@@ -109,20 +116,31 @@ async def api_run_pipeline(request: Request, recipe_id: str):
         if key == "assets" and hasattr(val, "read"):
             asset_uploads.append(val)
             continue
+        in_spec = spec.inputs.get(key)
         if hasattr(val, "read") and hasattr(val, "filename"):
             staged = await stage_upload_file(val, sb, jm.config, subdir=key)
-            in_spec = spec.inputs.get(key)
             if in_spec and in_spec.type == "file_list":
                 inputs_payload.setdefault(key, []).append(str(staged))
             else:
                 inputs_payload[key] = str(staged)
         else:
+            if in_spec is None or in_spec.type != "string":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"输入项「{key}」要求上传文件，禁止传入本地路径字符串",
+                )
             inputs_payload[key] = str(val)
 
     pre_warnings = await stage_asset_uploads(asset_uploads, sb, jm.config)
     return jm.submit(
         sb,
         f"pipeline.{spec.id}",
-        lambda: run_pipeline(spec, inputs_payload, sb, allow_local_image_paths=False),
+        lambda: run_pipeline(
+            spec,
+            inputs_payload,
+            sb,
+            allow_local_image_paths=False,
+            restrict_paths_to_sandbox=True,
+        ),
         pre_warnings=pre_warnings,
     ).model_dump()

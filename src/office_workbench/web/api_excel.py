@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -13,6 +14,7 @@ from office_workbench.core.excel_ops import (
     preview_excel,
     split_excel,
 )
+from office_workbench.core.sandbox import RunSandbox
 from office_workbench.models.excel import (
     ExcelAggregateParams,
     ExcelCleanParams,
@@ -41,12 +43,13 @@ async def api_excel_preview(
     header_row: int = Form(default=1),
 ):
     jm: JobManager = request.app.state.jobs
-    sb = jm.create_sandbox("excel.preview")
-    staged = await stage_upload_file(file, sb, jm.config, allowed_extensions=_XLSX_ONLY)
-    try:
-        return preview_excel(staged, sheet_name=sheet_name or None, header_row=header_row)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"预览 Excel 失败：{exc}") from exc
+    with tempfile.TemporaryDirectory(prefix="officewb_prev_") as tmp_dir:
+        sb = RunSandbox(Path(tmp_dir), run_id="preview", action="excel.preview")
+        staged = await stage_upload_file(file, sb, jm.config, allowed_extensions=_XLSX_ONLY)
+        try:
+            return preview_excel(staged, sheet_name=sheet_name or None, header_row=header_row)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"预览 Excel 失败：{exc}") from exc
 
 
 @router.post("/merge")

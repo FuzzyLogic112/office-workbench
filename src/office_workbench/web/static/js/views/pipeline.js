@@ -382,14 +382,13 @@ export function renderPipelineView(root, ctx) {
         }
       });
     } else if (subMode === "yaml") {
-      const yamlText = rec && rec.id === draftSpec.id ? rec.yaml : JSON.stringify(draftSpec, null, 2);
       body.innerHTML = `
         <div class="panel">
           <div class="panel-title">
             <span>YAML 配方源码编辑器</span>
             <button id="btn-export-yaml" class="btn btn-sm" type="button">导出 YAML 文件</button>
           </div>
-          <textarea id="yaml-editor" class="mono" rows="20">${escapeHtml(yamlText)}</textarea>
+          <textarea id="yaml-editor" class="mono" rows="20">正在同步最新配方源码...</textarea>
           <div id="yaml-err"></div>
           <div class="btn-row">
             <button id="btn-validate-yaml" class="btn" type="button">静态校验配方</button>
@@ -399,6 +398,18 @@ export function renderPipelineView(root, ctx) {
       `;
       const ta = body.querySelector("#yaml-editor");
       const errBox = body.querySelector("#yaml-err");
+      // Always serialize live draftSpec (preserving visual edits!) instead of stale rec.yaml
+      apiJson("/api/pipelines/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draftSpec),
+      })
+        .then((res) => {
+          ta.value = res.yaml || JSON.stringify(draftSpec, null, 2);
+        })
+        .catch(() => {
+          ta.value = JSON.stringify(draftSpec, null, 2);
+        });
 
       body.querySelector("#btn-export-yaml").addEventListener("click", () => {
         const blob = new Blob([ta.value], { type: "text/yaml;charset=utf-8" });

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import tempfile
+from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from office_workbench.core.ppt_template import inspect_ppt_template, render_ppt_batch
+from office_workbench.core.sandbox import RunSandbox
 from office_workbench.core.word_template import inspect_word_template, render_word_batch
 from office_workbench.models.template import PptRenderParams, WordRenderParams
 from office_workbench.web.jobs import JobManager, stage_asset_uploads, stage_upload_file
@@ -32,32 +35,33 @@ async def api_template_inspect(
     column_mapping_json: str = Form(default="{}"),
 ):
     jm: JobManager = request.app.state.jobs
-    sb = jm.create_sandbox("template.inspect")
-    tpl_p = await stage_upload_file(template, sb, jm.config, allowed_extensions=_TPL_EXTS)
-    xls_p = await stage_upload_file(excel, sb, jm.config, allowed_extensions=_XLSX_EXTS)
     mapping = _parse_json(column_mapping_json)
-    try:
-        if tpl_p.suffix.lower() == ".docx":
-            pf = inspect_word_template(
-                tpl_p,
-                xls_p,
-                sheet_name=sheet_name or None,
-                header_row=header_row,
-                column_mapping=mapping,
-                filename_pattern=filename_pattern,
-            )
-        else:
-            pf = inspect_ppt_template(
-                tpl_p,
-                xls_p,
-                sheet_name=sheet_name or None,
-                header_row=header_row,
-                column_mapping=mapping,
-                filename_pattern=filename_pattern,
-            )
-        return pf.model_dump()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"模板预检失败：{exc}") from exc
+    with tempfile.TemporaryDirectory(prefix="officewb_insp_") as tmp_dir:
+        sb = RunSandbox(Path(tmp_dir), run_id="inspect", action="template.inspect")
+        tpl_p = await stage_upload_file(template, sb, jm.config, allowed_extensions=_TPL_EXTS)
+        xls_p = await stage_upload_file(excel, sb, jm.config, allowed_extensions=_XLSX_EXTS)
+        try:
+            if tpl_p.suffix.lower() == ".docx":
+                pf = inspect_word_template(
+                    tpl_p,
+                    xls_p,
+                    sheet_name=sheet_name or None,
+                    header_row=header_row,
+                    column_mapping=mapping,
+                    filename_pattern=filename_pattern,
+                )
+            else:
+                pf = inspect_ppt_template(
+                    tpl_p,
+                    xls_p,
+                    sheet_name=sheet_name or None,
+                    header_row=header_row,
+                    column_mapping=mapping,
+                    filename_pattern=filename_pattern,
+                )
+            return pf.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"模板预检失败：{exc}") from exc
 
 
 @router.post("/render-word")

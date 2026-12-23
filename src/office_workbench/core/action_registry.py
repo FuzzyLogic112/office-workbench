@@ -46,104 +46,113 @@ class ActionDescriptor:
     label: str
     description: str
     fields: list[dict[str, Any]]
-    handler: Callable[[dict[str, Any], RunSandbox, Path | None, bool], RunReport]
+    handler: Callable[[dict[str, Any], RunSandbox, Path | None, bool, Path | None], RunReport]
 
 
-def _as_paths(val: Any) -> list[Path]:
+def _check_sandbox_path(path: Path, allowed_root: Path | None) -> Path:
+    resolved = path.resolve()
+    if allowed_root is not None:
+        root_resolved = allowed_root.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            raise ValueError(f"安全拦截：禁止在沙箱模式下读取沙箱外宿主机路径（{path.name}）")
+    return resolved
+
+
+def _as_paths(val: Any, allowed_root: Path | None = None) -> list[Path]:
     if val is None:
         return []
     if isinstance(val, (str, Path)):
-        return [Path(val)]
+        return [_check_sandbox_path(Path(val), allowed_root)]
     if isinstance(val, list):
         out: list[Path] = []
         for item in val:
             if isinstance(item, list):
-                out.extend(Path(x) for x in item if x)
+                out.extend(_check_sandbox_path(Path(x), allowed_root) for x in item if x)
             elif item:
-                out.append(Path(item))
+                out.append(_check_sandbox_path(Path(item), allowed_root))
         return out
     raise ValueError(f"无法将参数解析为文件列表：{val!r}")
 
 
-def _as_path(val: Any, name: str) -> Path:
+def _as_path(val: Any, name: str, allowed_root: Path | None = None) -> Path:
     if isinstance(val, list) and val:
         val = val[0]
     if not val:
         raise ValueError(f"缺少必填文件参数：{name}")
-    return Path(val)
+    return _check_sandbox_path(Path(val), allowed_root)
 
 
-def _run_excel_merge(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    files = _as_paths(raw.get("files"))
+def _run_excel_merge(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    files = _as_paths(raw.get("files"), root)
     params = ExcelMergeParams(**{k: v for k, v in raw.items() if k != "files"})
     return merge_excels(files, params, sb)
 
 
-def _run_excel_split(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    f = _as_path(raw.get("file"), "file")
+def _run_excel_split(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    f = _as_path(raw.get("file"), "file", root)
     params = ExcelSplitParams(**{k: v for k, v in raw.items() if k != "file"})
     return split_excel(f, params, sb)
 
 
-def _run_excel_clean(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    f = _as_path(raw.get("file"), "file")
+def _run_excel_clean(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    f = _as_path(raw.get("file"), "file", root)
     params = ExcelCleanParams(**{k: v for k, v in raw.items() if k != "file"})
     return clean_excel(f, params, sb)
 
 
-def _run_excel_diff(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    old_f = _as_path(raw.get("old_file"), "old_file")
-    new_f = _as_path(raw.get("new_file"), "new_file")
+def _run_excel_diff(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    old_f = _as_path(raw.get("old_file"), "old_file", root)
+    new_f = _as_path(raw.get("new_file"), "new_file", root)
     params = ExcelDiffParams(**{k: v for k, v in raw.items() if k not in {"old_file", "new_file"}})
     return diff_excels(old_f, new_f, params, sb)
 
 
-def _run_excel_aggregate(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    f = _as_path(raw.get("file"), "file")
+def _run_excel_aggregate(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    f = _as_path(raw.get("file"), "file", root)
     params = ExcelAggregateParams(**{k: v for k, v in raw.items() if k != "file"})
     return aggregate_excel(f, params, sb)
 
 
-def _run_render_word(raw: dict[str, Any], sb: RunSandbox, assets: Path | None, local: bool) -> RunReport:
-    tpl = _as_path(raw.get("template"), "template")
-    xlsx = _as_path(raw.get("excel_file"), "excel_file")
+def _run_render_word(raw: dict[str, Any], sb: RunSandbox, assets: Path | None, local: bool, root: Path | None = None) -> RunReport:
+    tpl = _as_path(raw.get("template"), "template", root)
+    xlsx = _as_path(raw.get("excel_file"), "excel_file", root)
     params = WordRenderParams(**{k: v for k, v in raw.items() if k not in {"template", "excel_file"}})
     return render_word_batch(tpl, xlsx, params, sb, assets_dir=assets, allow_local_image_paths=local)
 
 
-def _run_render_ppt(raw: dict[str, Any], sb: RunSandbox, assets: Path | None, local: bool) -> RunReport:
-    tpl = _as_path(raw.get("template"), "template")
-    xlsx = _as_path(raw.get("excel_file"), "excel_file")
+def _run_render_ppt(raw: dict[str, Any], sb: RunSandbox, assets: Path | None, local: bool, root: Path | None = None) -> RunReport:
+    tpl = _as_path(raw.get("template"), "template", root)
+    xlsx = _as_path(raw.get("excel_file"), "excel_file", root)
     params = PptRenderParams(**{k: v for k, v in raw.items() if k not in {"template", "excel_file"}})
     return render_ppt_batch(tpl, xlsx, params, sb, assets_dir=assets, allow_local_image_paths=local)
 
 
-def _run_extract_word_tables(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    files = _as_paths(raw.get("files"))
+def _run_extract_word_tables(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    files = _as_paths(raw.get("files"), root)
     params = WordExtractTablesParams(**{k: v for k, v in raw.items() if k != "files"})
     return extract_word_tables(files, params, sb)
 
 
-def _run_batch_replace(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    files = _as_paths(raw.get("files"))
+def _run_batch_replace(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    files = _as_paths(raw.get("files"), root)
     params = BatchReplaceParams(**{k: v for k, v in raw.items() if k != "files"})
     return batch_replace_docs(files, params, sb)
 
 
-def _run_merge_word(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    files = _as_paths(raw.get("files"))
+def _run_merge_word(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    files = _as_paths(raw.get("files"), root)
     params = MergeWordParams(**{k: v for k, v in raw.items() if k != "files"})
     return merge_word_docs(files, params, sb)
 
 
-def _run_merge_ppt(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    files = _as_paths(raw.get("files"))
+def _run_merge_ppt(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    files = _as_paths(raw.get("files"), root)
     params = MergePptParams(**{k: v for k, v in raw.items() if k != "files"})
     return merge_ppt_decks(files, params, sb)
 
 
-def _run_convert(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool) -> RunReport:
-    files = _as_paths(raw.get("files"))
+def _run_convert(raw: dict[str, Any], sb: RunSandbox, _assets: Path | None, _local: bool, root: Path | None = None) -> RunReport:
+    files = _as_paths(raw.get("files"), root)
     params = ConvertParams(**{k: v for k, v in raw.items() if k != "files"})
     return convert_documents(files, params, sb)
 

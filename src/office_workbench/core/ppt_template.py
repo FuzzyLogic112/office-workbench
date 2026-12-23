@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import re
 import time
 from pathlib import Path
@@ -8,6 +9,8 @@ from typing import Any, Callable
 
 import matplotlib
 import openpyxl
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 from PIL import Image
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
@@ -19,7 +22,12 @@ from office_workbench.core.converter import (
     detect_libreoffice,
     render_pdf_to_pngs,
 )
-from office_workbench.core.excel_ops import _is_empty, _read_sheet_table, _try_parse_numeric
+from office_workbench.core.excel_ops import (
+    _is_empty,
+    _read_sheet_table,
+    _read_sheet_table_with_rows,
+    _try_parse_numeric,
+)
 from office_workbench.core.fonts import configure_matplotlib_cjk
 from office_workbench.core.sandbox import RunSandbox
 from office_workbench.models.common import (
@@ -33,7 +41,6 @@ from office_workbench.models.common import (
 from office_workbench.models.template import ChartBinding, PptRenderParams, TableBinding
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 _IMG_TAG_RE = re.compile(r"^\{\{\s*img\s*:\s*([^{}]+?)\s*\}\}$")
@@ -221,18 +228,29 @@ def clone_slide_shapes(src_slide: Any, dst_slide: Any) -> None:
             parent.remove(el)
 
     r_id_map: dict[str, str] = {}
+    same_package = src_slide.part.package is dst_slide.part.package
     for r_id, rel in src_slide.part.rels.items():
         if "notesSlide" in rel.reltype or "slideLayout" in rel.reltype:
             continue
         if rel.is_external:
             new_rid = dst_slide.part.relate_to(rel.target_ref, rel.reltype, is_external=True)
             r_id_map[r_id] = new_rid
-        else:
+        elif same_package:
             try:
                 new_rid = dst_slide.part.relate_to(rel.target_part, rel.reltype)
                 r_id_map[r_id] = new_rid
             except Exception:
                 continue
+        elif "image" in rel.reltype:
+            # Copy image blob into destination package so partname /ppt/media/imageN.ext is unique
+            try:
+                _, new_rid = dst_slide.part.get_or_add_image_part(io.BytesIO(rel.target_part.blob))
+                r_id_map[r_id] = new_rid
+            except Exception:
+                continue
+        else:
+            # Avoid cross-linking foreign package parts (charts/embedded OLE) that would duplicate ZIP names
+            continue
 
     skip_tags = {qn("p:nvGrpSpPr"), qn("p:grpSpPr")}
     for child in list(src_slide.shapes._spTree):
@@ -272,6 +290,14 @@ def inspect_ppt_template(
         tbl_idx = 0
         ch_idx = 0
         for shape in _iter_all_shapes(slide.shapes):
+            shape_name = (shape.name or "").strip()
+            name_im = _IMG_TAG_RE.match(shape_name)
+            name_ch = _CHART_TAG_RE.match(shape_name)
+            if name_im and name_im.group(1).strip() not in img_placeholders:
+                img_placeholders.append(name_im.group(1).strip())
+            if name_ch and name_ch.group(1).strip() not in chart_placeholders:
+                chart_placeholders.append(name_ch.group(1).strip())
+
             if shape.has_text_frame:
                 raw_t = shape.text_frame.text.strip()
                 im_m = _IMG_TAG_RE.match(raw_t)
@@ -332,7 +358,10 @@ def inspect_ppt_template(
     sheet_names = list(wb.sheetnames)
     wb.close()
 
-    selected, headers, rows, _ = _read_sheet_table(excel_path, sheet_name=sheet_name, header_row=header_row)
+    selected, headers, indexed_rows, _ = _read_sheet_table_with_rows(
+        excel_path, sheet_name=sheet_name, header_row=header_row
+    )
+    rows = [r for _, r in indexed_rows]
     header_set = set(headers)
 
     sorted_vars = sorted(text_vars)
@@ -352,7 +381,7 @@ def inspect_ppt_template(
 
     empty_warnings: dict[str, list[int]] = {}
     for c_idx, col in enumerate(headers):
-        empty_rows = [header_row + 1 + r_i for r_i, r in enumerate(rows) if _is_empty(r[c_idx])]
+        empty_rows = [excel_row_num for excel_row_num, r in indexed_rows if _is_empty(r[c_idx])]
         if empty_rows:
             empty_warnings[col] = empty_rows[:50]
 
@@ -365,11 +394,7 @@ def inspect_ppt_template(
                 ctx[t_var] = ctx[col]
         ctx["_row_index"] = str(idx)
 
-        class _DefaultDict(dict):
-            def __missing__(self, k: str) -> str:
-                return ""
-
-        raw = filename_pattern.format_map(_DefaultDict(ctx)).strip(" _-") or f"slide_{idx}"
+        raw = RunSandbox.safe_format_template(filename_pattern, ctx).strip(" _-") or f"slide_{idx}"
         if not raw.lower().endswith(".pptx"):
             raw = f"{raw}.pptx"
         preview_names.append(RunSandbox.sanitize_filename(raw))
@@ -423,7 +448,7 @@ def _apply_table_binding(
         warnings.append(WarningItem(code="TABLE_BINDING_SKIPPED", message=f"表格绑定指向不存在的第 {binding.slide_index} 页"))
         return
     slide = prs.slides[binding.slide_index - 1]
-    table_shapes = [sh for sh in slide.shapes if sh.has_table]
+    table_shapes = [sh for sh in _iter_all_shapes(slide.shapes) if sh.has_table]
     target_shape = None
     if isinstance(binding.shape_name_or_index, int):
         if 0 <= binding.shape_name_or_index < len(table_shapes):
@@ -479,9 +504,11 @@ def _render_matplotlib_chart(
     title: str,
     out_png: Path,
 ) -> Path:
+    """Thread-safe OO Figure/FigureCanvasAgg rendering (no global pyplot state)."""
     configure_matplotlib_cjk()
-    fig, ax = plt.subplots(figsize=(7.2, 4.2), dpi=300)
-    fig.patch.set_facecolor("white")
+    fig = Figure(figsize=(7.2, 4.2), dpi=300, facecolor="white")
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
     ax.set_facecolor("white")
 
     if chart_type == "pie":
@@ -507,7 +534,6 @@ def _render_matplotlib_chart(
         if len(series_map) > 1:
             ax.legend(frameon=False)
     else:
-        # bar
         n_series = max(1, len(series_map))
         x = list(range(len(categories)))
         width = 0.72 / n_series
@@ -538,8 +564,7 @@ def _render_matplotlib_chart(
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     fig.tight_layout()
-    fig.savefig(out_png, dpi=300, facecolor="white")
-    plt.close(fig)
+    fig.savefig(str(out_png), dpi=300, facecolor="white")
     return out_png
 
 
@@ -589,7 +614,7 @@ def _apply_chart_binding(
             warnings.append(WarningItem(code="CHART_NOT_FOUND", message=f"图表绑定指向不存在的第 {s_idx} 页"))
             return
         slide = prs.slides[s_idx - 1]
-        chart_shapes = [sh for sh in slide.shapes if sh.has_chart]
+        chart_shapes = [sh for sh in _iter_all_shapes(slide.shapes) if sh.has_chart]
         target = None
         selector = binding.shape_name_or_index if binding.shape_name_or_index is not None else 0
         if isinstance(selector, int):
@@ -767,12 +792,8 @@ def render_ppt_batch(
                         row_label=f"第 {idx} 行",
                     )
 
-                class _DefaultDict(dict):
-                    def __missing__(self, k: str) -> str:
-                        return ""
-
                 safe_ctx = {k: _format_scalar(v, "") for k, v in ctx.items()}
-                raw_name = params.filename_pattern.format_map(_DefaultDict(safe_ctx)).strip(" _-") or f"deck_{idx}"
+                raw_name = RunSandbox.safe_format_template(params.filename_pattern, safe_ctx).strip(" _-") or f"deck_{idx}"
                 if not raw_name.lower().endswith(".pptx"):
                     raw_name = f"{raw_name}.pptx"
                 out_path = sandbox.unique_output_path(raw_name)
@@ -890,7 +911,25 @@ def render_ppt_batch(
             file_results.append(FileResult(input_name=template_path.name, status="failed", error=str(exc)))
             warnings.append(WarningItem(code="PPT_DASHBOARD_FAILED", message=f"看板刷新失败：{exc}"))
 
-    # Optional LibreOffice PDF / PNG export
+    # Scan produced decks for unresolved {{var}} placeholders so pipeline anomaly gates work on PPT too
+    unresolved_vars: set[str] = set()
+    for deck in produced_decks:
+        try:
+            check_prs = Presentation(str(deck))
+            for slide in check_prs.slides:
+                for p in _iter_slide_paragraphs(slide):
+                    for m in _PLACEHOLDER_RE.finditer(p.text or ""):
+                        key = m.group(1).strip()
+                        if not key.startswith(("img:", "chart:")):
+                            unresolved_vars.add(key)
+        except Exception:
+            continue
+    for uv in sorted(unresolved_vars):
+        warnings.append(
+            WarningItem(code="MISSING_TEMPLATE_VAR", message=f"PPT 模板变量「{uv}」未能匹配数据源，已保留原占位符")
+        )
+
+    # Optional LibreOffice PDF / PNG export (never leak intermediate PDF into outputs when export_pdf=False)
     if (params.export_pdf or params.export_images) and produced_decks:
         soffice = detect_libreoffice()
         if soffice is None:
@@ -900,7 +939,8 @@ def render_ppt_batch(
         else:
             for deck in produced_decks:
                 try:
-                    pdf_p = convert_to_pdf_via_libreoffice(deck, sandbox.outputs_dir, soffice_path=soffice)
+                    pdf_dir = sandbox.outputs_dir if params.export_pdf else sandbox.temp_dir
+                    pdf_p = convert_to_pdf_via_libreoffice(deck, pdf_dir, soffice_path=soffice)
                     if params.export_pdf:
                         outputs.append(pdf_p)
                     if params.export_images:
@@ -936,7 +976,11 @@ def render_ppt_batch(
         outputs=[str(p) for p in outputs],
         files=file_results,
         warnings=warnings,
-        metrics={"generated_decks": len(produced_decks), "failed": failed_cnt},
+        metrics={
+            "generated_decks": len(produced_decks),
+            "failed": failed_cnt,
+            "anomaly_count": len(unresolved_vars),
+        },
         error=None if success_cnt > 0 else "未能生成任何 PPT 文件",
     )
     sandbox.save_report(report)

@@ -65,10 +65,7 @@ def get_capabilities(config: AppConfig | None = None) -> dict[str, Any]:
 
 
 def _path_to_file_uri(path: Path) -> str:
-    posix = path.resolve().as_posix()
-    if not posix.startswith("/"):
-        posix = "/" + posix
-    return f"file://{posix}"
+    return path.resolve().as_uri()
 
 
 def convert_via_libreoffice(
@@ -214,6 +211,8 @@ def convert_documents(
         sandbox.save_report(report)
         return report
 
+    used_prefixes: set[str] = set()
+
     for fpath in files:
         fpath = Path(fpath)
         ext = fpath.suffix.lower()
@@ -224,12 +223,22 @@ def convert_documents(
                 else:
                     pdf_src = convert_to_pdf_via_libreoffice(fpath, sandbox.temp_dir, soffice_path=soffice)
                 stitch = params.target_format == "long_png"
+                base_prefix = RunSandbox.sanitize_filename(fpath.stem, default="doc")
+                prefix = base_prefix
+                if prefix in used_prefixes:
+                    ext_tag = ext.lstrip(".") or "file"
+                    prefix = f"{base_prefix}_{ext_tag}"
+                    idx_p = 2
+                    while prefix in used_prefixes:
+                        prefix = f"{base_prefix}_{ext_tag}_{idx_p}"
+                        idx_p += 1
+                used_prefixes.add(prefix)
                 imgs = render_pdf_to_pngs(
                     pdf_src,
                     sandbox.outputs_dir,
                     dpi=params.dpi,
                     stitch_long_image=stitch,
-                    prefix=RunSandbox.sanitize_filename(fpath.stem, default="doc"),
+                    prefix=prefix,
                 )
                 if stitch and imgs:
                     long_file = imgs[-1]

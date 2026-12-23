@@ -57,7 +57,10 @@ def _extract_kv_from_doc(
                     val = ""
                     if direction == "below":
                         for rr in range(r_i + 1, n_rows):
-                            below_cell = table.rows[rr].cells[c_i]
+                            below_cells = table.rows[rr].cells
+                            if c_i >= len(below_cells):
+                                continue
+                            below_cell = below_cells[c_i]
                             if below_cell._tc is not cell._tc:
                                 val = below_cell.text.strip()
                                 break
@@ -152,13 +155,39 @@ def extract_word_tables(
             if len(tbl.rows) < 2:
                 file_results.append(FileResult(input_name=fpath.name, status="skipped", error="表格无数据行"))
                 continue
-            hdrs = [c.text.strip() or f"列_{i + 1}" for i, c in enumerate(tbl.rows[0].cells)]
+            # Deduplicate horizontally merged header cells & disambiguate duplicate header names
+            raw_hdr_cells = []
+            seen_hdr_tc: set[int] = set()
+            for c in tbl.rows[0].cells:
+                if id(c._tc) not in seen_hdr_tc:
+                    seen_hdr_tc.add(id(c._tc))
+                    raw_hdr_cells.append(c.text.strip())
+            hdrs: list[str] = []
+            used_hdrs: set[str] = set()
+            for i, h_raw in enumerate(raw_hdr_cells):
+                base = h_raw or f"列_{i + 1}"
+                if base in used_hdrs:
+                    n = 2
+                    cand = f"{base}_{n}"
+                    while cand in used_hdrs:
+                        n += 1
+                        cand = f"{base}_{n}"
+                    used_hdrs.add(cand)
+                    hdrs.append(cand)
+                else:
+                    used_hdrs.add(base)
+                    hdrs.append(base)
             for h in hdrs:
                 if h not in ordered_cols:
                     ordered_cols.append(h)
             row_count = 0
             for r_idx, row in enumerate(tbl.rows[1:], start=2):
-                vals = [c.text.strip() for c in row.cells]
+                vals = []
+                seen_val_tc: set[int] = set()
+                for c in row.cells:
+                    if id(c._tc) not in seen_val_tc:
+                        seen_val_tc.add(id(c._tc))
+                        vals.append(c.text.strip())
                 if all(_is_empty(v) for v in vals):
                     continue
                 rec = {"_来源文件": fpath.name}

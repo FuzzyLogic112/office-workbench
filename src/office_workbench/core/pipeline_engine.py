@@ -130,6 +130,7 @@ def run_pipeline(
     *,
     assets_dir: Path | None = None,
     allow_local_image_paths: bool = False,
+    restrict_paths_to_sandbox: bool = False,
 ) -> RunReport:
     t0 = time.perf_counter()
     errors = validate_recipe(spec)
@@ -199,8 +200,9 @@ def run_pipeline(
 
         resolved_params = _coerce_numeric_strings(_resolve_value(step.params, resolved_inputs, step_results))
         desc = ACTION_REGISTRY[step.action]
+        allowed_root = sandbox.run_dir if restrict_paths_to_sandbox else None
         try:
-            step_rep = desc.handler(resolved_params, step_sb, effective_assets, allow_local_image_paths)
+            step_rep = desc.handler(resolved_params, step_sb, effective_assets, allow_local_image_paths, allowed_root)
         except Exception as exc:
             step_rep = RunReport(
                 run_id=step_sb.run_id,
@@ -347,8 +349,35 @@ def get_recipe_by_id(recipe_id: str, config: AppConfig | None = None) -> tuple[R
     return None
 
 
+def _builtin_recipe_ids(config: AppConfig) -> set[str]:
+    ids: set[str] = set()
+    if config.recipes_dir and config.recipes_dir.exists():
+        for p in sorted(config.recipes_dir.glob("*.y*ml")) + sorted(config.recipes_dir.glob("*.json")):
+            try:
+                ids.add(load_recipe(p).id)
+            except Exception:
+                continue
+    return ids
+
+
+def load_builtin_recipe(recipe_id: str, config: AppConfig | None = None) -> RecipeSpec | None:
+    cfg = config or get_config()
+    if not cfg.recipes_dir or not cfg.recipes_dir.exists():
+        return None
+    for p in sorted(cfg.recipes_dir.glob("*.y*ml")) + sorted(cfg.recipes_dir.glob("*.json")):
+        try:
+            spec = load_recipe(p)
+            if spec.id == recipe_id:
+                return spec
+        except Exception:
+            continue
+    return None
+
+
 def save_user_recipe(spec: RecipeSpec, config: AppConfig | None = None) -> Path:
     cfg = config or get_config()
+    if spec.id in _builtin_recipe_ids(cfg):
+        raise ValueError(f"配方 ID「{spec.id}」与内置配方重名，请修改 ID 后再保存自定义配方")
     errs = validate_recipe(spec)
     if errs:
         raise ValueError("；".join(errs))

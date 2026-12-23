@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import os
 import re
 import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
 
 from office_workbench.config import ALLOWED_EXTENSIONS, IMAGE_EXTENSIONS
 from office_workbench.models.common import RunReport, WarningItem
@@ -86,6 +88,18 @@ class RunSandbox:
             stem = stem[:keep].rstrip(" .")
         result = f"{stem}{suffix}"
         return result if result and result not in {".", ".."} else default
+
+    @staticmethod
+    def safe_format_template(pattern: str, context: dict[str, Any]) -> str:
+        """Safe {key} substitution without format_map attribute traversal or crash on stray braces."""
+        def _sub(m: re.Match[str]) -> str:
+            key = m.group(1).strip()
+            if "." in key or "[" in key:
+                return ""
+            val = context.get(key)
+            return "" if val is None else str(val)
+
+        return re.sub(r"\{([^{}]+)\}", _sub, str(pattern or ""))
 
     @staticmethod
     def validate_extension(filename: str, allowed: frozenset[str] = ALLOWED_EXTENSIONS) -> str:
@@ -193,17 +207,6 @@ class RunSandbox:
                     )
                     break
 
-                total_bytes += info.file_size
-                if total_bytes > max_unpacked_bytes:
-                    warnings.append(
-                        WarningItem(
-                            code="ZIP_SIZE_LIMIT",
-                            message="图片包解压体积超出安全上限，已停止解压",
-                            file=zip_path.name,
-                        )
-                    )
-                    break
-
                 safe_base = self.sanitize_filename(base)
                 dest = (self.assets_dir / safe_base).resolve()
                 if not dest.is_relative_to(self.assets_dir):
@@ -215,8 +218,30 @@ class RunSandbox:
                         )
                     )
                     continue
+
+                # Stream in 64 KB chunks counting actual decompressed bytes (defeats forged zip headers)
+                chunks: list[bytes] = []
+                exceeded = False
                 with zf.open(info, "r") as src_stream:
-                    dest.write_bytes(src_stream.read())
+                    while True:
+                        chunk = src_stream.read(65536)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_unpacked_bytes:
+                            exceeded = True
+                            break
+                        chunks.append(chunk)
+                if exceeded:
+                    warnings.append(
+                        WarningItem(
+                            code="ZIP_SIZE_LIMIT",
+                            message="图片包实际解压体积超出安全上限，已停止解压",
+                            file=zip_path.name,
+                        )
+                    )
+                    break
+                dest.write_bytes(b"".join(chunks))
                 extracted.append(dest)
 
         return extracted, warnings
@@ -249,14 +274,16 @@ class RunSandbox:
                     return candidate
             return None
 
-        # CLI explicit local mode
+        # CLI explicit local mode: if assets_dir was specified, strictly stay inside assets_dir (no host fallthrough)
         if assets_dir is not None:
+            if has_path_sep or has_traversal:
+                return None
             sdir = assets_dir.resolve()
-            if not has_traversal:
-                candidate = (sdir / Path(raw).name).resolve()
-                if candidate.is_relative_to(sdir) and candidate.is_file():
-                    if candidate.suffix.lower() in IMAGE_EXTENSIONS:
-                        return candidate
+            safe_name = self.sanitize_filename(raw)
+            candidate = (sdir / safe_name).resolve()
+            if candidate.is_relative_to(sdir) and candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTENSIONS:
+                return candidate
+            return None
 
         direct = Path(raw).expanduser().resolve()
         if direct.is_file() and direct.suffix.lower() in IMAGE_EXTENSIONS:
@@ -282,8 +309,10 @@ class RunSandbox:
 
     def save_report(self, report: RunReport) -> Path:
         report_path = self.run_dir / "run_report.json"
-        report_path.write_text(
+        tmp_path = self.run_dir / f".run_report_{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path.write_text(
             report.model_dump_json(indent=2),
             encoding="utf-8",
         )
+        os.replace(tmp_path, report_path)
         return report_path

@@ -10,7 +10,7 @@ from office_workbench import __version__
 from office_workbench.config import AppConfig, get_config
 from office_workbench.core.action_registry import get_action_schemas
 from office_workbench.core.converter import get_capabilities
-from office_workbench.core.pipeline_engine import get_recipe_by_id, run_pipeline
+from office_workbench.core.pipeline_engine import load_builtin_recipe, run_pipeline
 from office_workbench.samples import generate_all_samples
 from office_workbench.web import api_docs, api_excel, api_pipeline, api_runs, api_template
 from office_workbench.web.jobs import JobManager
@@ -43,10 +43,9 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
 
     @app.post("/api/samples/run/{recipe_id}")
     def api_run_sample(recipe_id: str):
-        found = get_recipe_by_id(recipe_id, cfg)
-        if found is None:
-            raise HTTPException(status_code=404, detail=f"未找到示例配方：{recipe_id}")
-        spec, _ = found
+        spec = load_builtin_recipe(recipe_id, cfg)
+        if spec is None:
+            raise HTTPException(status_code=404, detail=f"未找到内置示例配方：{recipe_id}")
         sb = jm.create_sandbox(f"demo.{recipe_id}")
         sample_dir = sb.inputs_dir / "demo_samples"
         samples = generate_all_samples(sample_dir)
@@ -75,7 +74,14 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return jm.submit(
             sb,
             f"pipeline.{recipe_id}",
-            lambda: run_pipeline(spec, inputs, sb, assets_dir=assets, allow_local_image_paths=False),
+            lambda: run_pipeline(
+                spec,
+                inputs,
+                sb,
+                assets_dir=assets,
+                allow_local_image_paths=False,
+                restrict_paths_to_sandbox=True,
+            ),
         ).model_dump()
 
     static_dir = Path(__file__).resolve().parent / "static"

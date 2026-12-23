@@ -41,6 +41,9 @@ DIFF_MODIFIED_FILL = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_
 DIFF_DELETED_FILL = PatternFill(start_color="FCE4D6", end_color="FCE4D6", fill_type="solid")
 
 _NUMERIC_STRIP_RE = re.compile(r"[¥$€,，\s]")
+_SHEET_TITLE_ILLEGAL_RE = re.compile(r"[\[\]:*?/\\']")
+_CURRENCY_OR_PCT_RE = re.compile(r"[¥$€%]")
+_LEADING_ZERO_CODE_RE = re.compile(r"^0\d+$")
 
 
 def _display_width(value: Any) -> int:
@@ -83,16 +86,22 @@ def _is_empty(val: Any) -> bool:
         return True
     if isinstance(val, float) and math.isnan(val):
         return True
-    if isinstance(val, str) and val.strip() == "":
-        return True
+    if isinstance(val, str):
+        return val.strip() == ""
+    try:
+        res = pd.isna(val)
+        if isinstance(res, (bool,)):
+            return res
+    except Exception:
+        pass
     return False
 
 
-def _read_sheet_table(
+def _read_sheet_table_with_rows(
     file_path: Path,
     sheet_name: str | None = None,
     header_row: int = 1,
-) -> tuple[str, list[str], list[list[Any]], list[WarningItem]]:
+) -> tuple[str, list[str], list[tuple[int, list[Any]]], list[WarningItem]]:
     wb = openpyxl.load_workbook(file_path, data_only=True)
     try:
         if sheet_name is not None:
@@ -108,17 +117,19 @@ def _read_sheet_table(
             return ws.title, [], [], warnings
 
         header_vals = list(raw_rows[header_row - 1])
-        # Trim trailing all-None columns
         while header_vals and header_vals[-1] is None:
             header_vals.pop()
 
         headers: list[str] = []
-        seen: dict[str, int] = {}
+        used_headers: set[str] = set()
         for idx, h in enumerate(header_vals):
             base = str(h).strip() if h is not None and str(h).strip() != "" else f"未命名列_{idx + 1}"
-            if base in seen:
-                seen[base] += 1
-                deduped = f"{base}_{seen[base]}"
+            if base in used_headers:
+                suffix_n = 2
+                deduped = f"{base}_{suffix_n}"
+                while deduped in used_headers:
+                    suffix_n += 1
+                    deduped = f"{base}_{suffix_n}"
                 warnings.append(
                     WarningItem(
                         code="DUPLICATE_COLUMN",
@@ -126,24 +137,37 @@ def _read_sheet_table(
                         file=file_path.name,
                     )
                 )
+                used_headers.add(deduped)
                 headers.append(deduped)
             else:
-                seen[base] = 1
+                used_headers.add(base)
                 headers.append(base)
 
-        data_rows: list[list[Any]] = []
+        indexed_rows: list[tuple[int, list[Any]]] = []
         col_count = len(headers)
-        for raw_row in raw_rows[header_row:]:
+        for offset, raw_row in enumerate(raw_rows[header_row:], start=1):
+            excel_row_num = header_row + offset
             sliced = list(raw_row[:col_count])
             if len(sliced) < col_count:
                 sliced.extend([None] * (col_count - len(sliced)))
             if all(_is_empty(v) for v in sliced):
                 continue
-            data_rows.append(sliced)
+            indexed_rows.append((excel_row_num, sliced))
 
-        return ws.title, headers, data_rows, warnings
+        return ws.title, headers, indexed_rows, warnings
     finally:
         wb.close()
+
+
+def _read_sheet_table(
+    file_path: Path,
+    sheet_name: str | None = None,
+    header_row: int = 1,
+) -> tuple[str, list[str], list[list[Any]], list[WarningItem]]:
+    title, headers, indexed_rows, warnings = _read_sheet_table_with_rows(
+        file_path, sheet_name=sheet_name, header_row=header_row
+    )
+    return title, headers, [r for _, r in indexed_rows], warnings
 
 
 def preview_excel(file: Path, sheet_name: str | None = None, header_row: int = 1, max_rows: int = 5) -> dict[str, Any]:
@@ -178,7 +202,9 @@ def merge_excels(files: list[Path], params: ExcelMergeParams, sandbox: RunSandbo
             sheet_names = list(wb.sheetnames)
             wb.close()
         except Exception as exc:
-            file_results.append(FileResult(input_name=fpath.name, status="failed", error=f"读取 Excel 失败：{exc}"))
+            err_msg = f"读取 Excel 失败：{exc}"
+            file_results.append(FileResult(input_name=fpath.name, status="failed", error=err_msg))
+            warnings.append(WarningItem(code="XLSX_READ_FAILED", message=f"文件 {fpath.name} {err_msg}", file=fpath.name))
             continue
 
         if params.sheet_mode == "all":
@@ -249,12 +275,12 @@ def merge_excels(files: list[Path], params: ExcelMergeParams, sandbox: RunSandbo
     if params.align == "intersection":
         data_cols_sets = [set(df.columns) - {"_来源文件", "_来源工作表"} for df in frames]
         common = set.intersection(*data_cols_sets)
-        final_cols = [c for c in ordered_cols if c in common]
+        final_cols = [c for c in ordered_cols if c in common and c not in {"_来源文件", "_来源工作表"}]
         if params.add_source_cols:
             final_cols.extend(["_来源文件", "_来源工作表"])
         merged = pd.concat([df[[c for c in final_cols if c in df.columns]] for df in frames], ignore_index=True)
     else:
-        final_cols = list(ordered_cols)
+        final_cols = [c for c in ordered_cols if not (params.add_source_cols and c in {"_来源文件", "_来源工作表"})]
         if params.add_source_cols:
             final_cols.extend(["_来源文件", "_来源工作表"])
         merged = pd.concat(frames, ignore_index=True, sort=False)
@@ -362,7 +388,8 @@ def split_excel(file: Path, params: ExcelSplitParams, sandbox: RunSandbox) -> Ru
 
         wb_g = openpyxl.Workbook()
         ws_g = wb_g.active
-        ws_g.title = RunSandbox.sanitize_filename(group_name, default="Sheet1", max_length=28)
+        safe_sheet_title = _SHEET_TITLE_ILLEGAL_RE.sub("_", group_name).strip(" '")[:28] or "Sheet1"
+        ws_g.title = safe_sheet_title
         ws_g.append(headers)
         for row in group_rows:
             ws_g.append(row)
@@ -454,12 +481,16 @@ def _try_parse_numeric(val: Any) -> tuple[bool, Any]:
     if _is_empty(val):
         return True, None
     if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if isinstance(val, float) and not math.isfinite(val):
+            return False, val
         return True, val
     s = str(val).strip()
     is_percent = s.endswith("%")
     cleaned = _NUMERIC_STRIP_RE.sub("", s).rstrip("%")
     try:
         num = float(cleaned)
+        if not math.isfinite(num):
+            return False, val
         if is_percent:
             num = num / 100.0
         elif num.is_integer() and "." not in cleaned:
@@ -475,7 +506,9 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
     warnings: list[WarningItem] = []
 
     try:
-        _, headers, rows, w_list = _read_sheet_table(file, sheet_name=params.sheet_name, header_row=params.header_row)
+        _, headers, indexed_rows, w_list = _read_sheet_table_with_rows(
+            file, sheet_name=params.sheet_name, header_row=params.header_row
+        )
         warnings.extend(w_list)
     except Exception as exc:
         report = RunReport(
@@ -491,6 +524,7 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
         sandbox.save_report(report)
         return report
 
+    rows = [r for _, r in indexed_rows]
     # Validate referenced columns exist (warn if missing rather than silent ignore)
     all_referenced = set(params.dedup_columns + params.date_columns + params.numeric_columns + params.required_columns)
     for col in sorted(all_referenced):
@@ -500,9 +534,8 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
     col_index = {h: i for i, h in enumerate(headers)}
     cleaned_records: list[tuple[int, list[Any]]] = []
 
-    # Step 1: whitespace trim
-    for idx, row in enumerate(rows):
-        excel_row_num = params.header_row + 1 + idx
+    # Step 1: whitespace trim (preserving true 1-based Excel row numbers)
+    for excel_row_num, row in indexed_rows:
         new_row = list(row)
         if params.trim_whitespace:
             new_row = [
@@ -634,12 +667,28 @@ def _values_equal(v1: Any, v2: Any, *, ignore_whitespace: bool, tolerance: float
         return True
     if _is_empty(v1) or _is_empty(v2):
         return False
+
+    s1 = str(v1).strip() if ignore_whitespace else str(v1)
+    s2 = str(v2).strip() if ignore_whitespace else str(v2)
+
+    # Preserve currency/percent symbol distinctions (e.g. ¥100 vs $100) and leading-zero codes ("00123" vs "123")
+    if isinstance(v1, str) or isinstance(v2, str):
+        m1 = _CURRENCY_OR_PCT_RE.findall(s1)
+        m2 = _CURRENCY_OR_PCT_RE.findall(s2)
+        if m1 != m2:
+            return False
+        if _LEADING_ZERO_CODE_RE.match(s1) or _LEADING_ZERO_CODE_RE.match(s2):
+            return s1 == s2
+
+    if isinstance(v1, (int, float)) and isinstance(v2, (int, float)) and not isinstance(v1, bool) and not isinstance(v2, bool):
+        if math.isfinite(float(v1)) and math.isfinite(float(v2)):
+            return abs(float(v1) - float(v2)) <= tolerance
+        return False
+
     ok1, n1 = _try_parse_numeric(v1)
     ok2, n2 = _try_parse_numeric(v2)
     if ok1 and ok2 and n1 is not None and n2 is not None and not isinstance(v1, bool) and not isinstance(v2, bool):
         return abs(float(n1) - float(n2)) <= tolerance
-    s1 = str(v1).strip() if ignore_whitespace else str(v1)
-    s2 = str(v2).strip() if ignore_whitespace else str(v2)
     return s1 == s2
 
 

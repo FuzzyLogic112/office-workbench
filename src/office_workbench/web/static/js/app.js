@@ -25,6 +25,8 @@ export function renderRunResultPanel(container, report) {
   const hasZip = (report.outputs || []).length > 0;
   const warnings = report.warnings || [];
   const steps = report.step_reports || [];
+  const files = report.files || [];
+  const metricEntries = Object.entries(report.metrics || {});
 
   container.innerHTML = `
     <div class="panel">
@@ -35,6 +37,15 @@ export function renderRunResultPanel(container, report) {
       <div class="field-hint">
         任务编号：<code>${escapeHtml(report.run_id)}</code> · 耗时：${escapeHtml(report.duration_ms || 0)} ms
       </div>
+      ${
+        metricEntries.length > 0
+          ? `<div class="file-chips" style="margin-top:10px;">
+              ${metricEntries
+                .map(([k, v]) => `<span class="chip">${escapeHtml(k)}: ${escapeHtml(String(v))}</span>`)
+                .join("")}
+            </div>`
+          : ""
+      }
       ${report.error ? `<div class="alert alert-danger">${escapeHtml(report.error)}</div>` : ""}
       ${
         steps.length > 0
@@ -53,6 +64,40 @@ export function renderRunResultPanel(container, report) {
                           <td>${(s.outputs || []).length}</td>
                         </tr>`
                       )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        files.length > 0
+          ? `<div style="margin-top:12px;">
+              <strong>逐文件处理状态与预检明细（${files.length} 项）</strong>
+              <div class="table-wrap" style="margin-top:6px;">
+                <table class="data-table">
+                  <thead><tr><th>输入文件 / 对象</th><th>状态</th><th>详情 / 命中片段</th></tr></thead>
+                  <tbody>
+                    ${files
+                      .slice(0, 50)
+                      .map((f) => {
+                        const meta = f.meta || {};
+                        const parts = [];
+                        if (meta.hits !== undefined) parts.push(`命中 ${meta.hits} 处`);
+                        if (meta.rows !== undefined) parts.push(`${meta.rows} 行`);
+                        if (meta.slides !== undefined) parts.push(`${meta.slides} 页`);
+                        if (meta.pages !== undefined) parts.push(`${meta.pages} 页`);
+                        if (Array.isArray(meta.snippets) && meta.snippets.length > 0) {
+                          parts.push("片段：" + meta.snippets.slice(0, 3).join(" | "));
+                        }
+                        if (f.error) parts.push(f.error);
+                        return `<tr>
+                          <td><code>${escapeHtml(f.input_name)}</code></td>
+                          <td><span class="badge badge-${escapeHtml(f.status)}">${escapeHtml(statusLabel(f.status))}</span></td>
+                          <td style="white-space:normal;max-width:460px;">${escapeHtml(parts.join(" · ") || "-")}</td>
+                        </tr>`;
+                      })
                       .join("")}
                   </tbody>
                 </table>

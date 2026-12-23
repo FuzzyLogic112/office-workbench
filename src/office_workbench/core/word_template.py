@@ -11,7 +11,12 @@ from docx.shared import Mm
 from docxtpl import DocxTemplate, InlineImage
 
 from office_workbench.core.converter import convert_to_pdf_via_libreoffice, detect_libreoffice
-from office_workbench.core.excel_ops import _is_empty, _read_sheet_table, _try_parse_numeric
+from office_workbench.core.excel_ops import (
+    _is_empty,
+    _read_sheet_table,
+    _read_sheet_table_with_rows,
+    _try_parse_numeric,
+)
 from office_workbench.core.sandbox import RunSandbox
 from office_workbench.models.common import FileResult, PreflightResult, RunReport, WarningItem, utc_now_iso
 from office_workbench.models.template import WordRenderParams
@@ -53,11 +58,7 @@ def _render_filename(pattern: str, context: dict[str, Any], row_index: int, ext:
     }
     safe_ctx.setdefault("_row_index", str(row_index))
 
-    class _DefaultDict(dict):
-        def __missing__(self, key: str) -> str:
-            return ""
-
-    raw = pattern.format_map(_DefaultDict(safe_ctx)).strip(" _-")
+    raw = RunSandbox.safe_format_template(pattern, safe_ctx).strip(" _-")
     if not raw:
         raw = f"doc_{row_index}"
     if not raw.lower().endswith(ext):
@@ -85,7 +86,10 @@ def inspect_word_template(
     sheet_names = list(wb.sheetnames)
     wb.close()
 
-    selected, headers, rows, _ = _read_sheet_table(excel_path, sheet_name=sheet_name, header_row=header_row)
+    selected, headers, indexed_rows, _ = _read_sheet_table_with_rows(
+        excel_path, sheet_name=sheet_name, header_row=header_row
+    )
+    rows = [r for _, r in indexed_rows]
     header_set = set(headers)
 
     matched: list[str] = []
@@ -108,7 +112,7 @@ def inspect_word_template(
 
     empty_warnings: dict[str, list[int]] = {}
     for c_idx, col in enumerate(headers):
-        empty_rows = [header_row + 1 + r_i for r_i, r in enumerate(rows) if _is_empty(r[c_idx])]
+        empty_rows = [excel_row_num for excel_row_num, r in indexed_rows if _is_empty(r[c_idx])]
         if empty_rows:
             empty_warnings[col] = empty_rows[:50]
 

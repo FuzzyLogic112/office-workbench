@@ -48,7 +48,7 @@ export function renderOverviewView(root, ctx) {
       <div class="stat-card">
         <div class="stat-label">已存工作流配方</div>
         <div class="stat-value">${(appState.recipes || []).length} 套</div>
-        <div class="stat-sub">历史运行记录：${(appState.runs || []).length} 条</div>
+        <div class="stat-sub" id="overview-run-count">历史运行记录：${(appState.runs || []).length} 条</div>
       </div>
     </div>
 
@@ -79,34 +79,42 @@ export function renderOverviewView(root, ctx) {
         <span>最近运行记录</span>
         <button class="btn btn-sm" id="btn-go-history" type="button">查看全部历史</button>
       </div>
-      ${
-        recent.length === 0
-          ? `<div class="field-hint">暂无运行记录。你可以点击上方任意“一键试跑样例”立刻体验完整流程。</div>`
-          : `<div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>任务 ID</th><th>动作</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead>
-                <tbody>
-                  ${recent
-                    .map(
-                      (r) => `<tr>
-                        <td><code>${escapeHtml(r.run_id)}</code></td>
-                        <td><code>${escapeHtml(r.action)}</code></td>
-                        <td><span class="badge badge-${escapeHtml(r.status)}">${escapeHtml(statusLabel(r.status))}</span></td>
-                        <td>${escapeHtml(r.duration_ms || 0)} ms</td>
-                        <td>${
-                          (r.outputs || []).length > 0
-                            ? `<a class="btn btn-sm" href="${bundleUrl(r.run_id)}" download>下载 ZIP</a>`
-                            : "-"
-                        }</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>`
-      }
+      <div id="overview-recent-host"></div>
     </div>
   `;
+
+  const recentHost = root.querySelector("#overview-recent-host");
+  const drawRecent = () => {
+    const items = (appState.runs || []).slice(0, 8);
+    const cntEl = root.querySelector("#overview-run-count");
+    if (cntEl) cntEl.textContent = `历史运行记录：${(appState.runs || []).length} 条`;
+    recentHost.innerHTML =
+      items.length === 0
+        ? `<div class="field-hint">暂无运行记录。你可以点击上方任意“一键试跑样例”立刻体验完整流程。</div>`
+        : `<div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>任务 ID</th><th>动作</th><th>状态</th><th>耗时</th><th>操作</th></tr></thead>
+              <tbody>
+                ${items
+                  .map(
+                    (r) => `<tr>
+                      <td><code>${escapeHtml(r.run_id)}</code></td>
+                      <td><code>${escapeHtml(r.action)}</code></td>
+                      <td><span class="badge badge-${escapeHtml(r.status)}">${escapeHtml(statusLabel(r.status))}</span></td>
+                      <td>${escapeHtml(r.duration_ms || 0)} ms</td>
+                      <td>${
+                        (r.outputs || []).length > 0
+                          ? `<a class="btn btn-sm" href="${bundleUrl(r.run_id)}" download>下载 ZIP</a>`
+                          : "-"
+                      }</td>
+                    </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>`;
+  };
+  drawRecent();
 
   root.querySelector("#btn-go-pipeline")?.addEventListener("click", () => ctx.navigateTo("pipeline"));
   root.querySelector("#btn-go-history")?.addEventListener("click", () => ctx.navigateTo("history"));
@@ -122,6 +130,7 @@ export function renderOverviewView(root, ctx) {
         const finalRep = await pollRun(queued.run_id, (tick) => ctx.renderRunResultPanel(resultHost, tick));
         ctx.renderRunResultPanel(resultHost, finalRep);
         await ctx.refreshGlobals();
+        drawRecent();
         showToast("示例流水线运行完成");
       } catch (err) {
         showToast(err.message, true);

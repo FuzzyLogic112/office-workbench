@@ -12,6 +12,7 @@ ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
         ".doc",
         ".xls",
         ".ppt",
+        ".pdf",
         ".png",
         ".jpg",
         ".jpeg",
