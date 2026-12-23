@@ -1,6 +1,24 @@
 # OfficeWorkbench（织办工作台）
 
-纯本地、**零 AI**、确定性、面向真实办公痛点的 **Word / PPT / Excel** 自动化工作台（本地 Web 界面 + CLI 双引擎）。
+![OfficeWorkbench 织办工作台封面预览](assets/readme-cover.png)
+
+纯本地、**零 AI**、确定性、面向真实办公痛点的 **Word / PPT / Excel** 自动化工作台（本地 Web 界面 + CLI 双引擎，支持 **Windows / macOS / Linux** 多端免安装运行）。
+
+## 多端安装包下载（开箱即用，无需懂技术）
+
+前往 [GitHub Releases](https://github.com/FuzzyLogic112/office-workbench/releases) 直接下载对应平台安装包，无需安装 Python 或 Microsoft Office：
+
+| 平台 | 推荐安装包 | 使用方式 |
+| --- | --- | --- |
+| **Windows x64（全内置免安装）** | `OfficeWorkbench-v1.0.0-Windows-x64-Full-Portable.zip` | **最推荐**：已集成 Python 3.13 + 全部依赖 + 便携 LibreOffice，解压后双击 `织办工作台.exe` 即用（离线转 PDF 开箱即用） |
+| **Windows x64（标准安装向导）** | `OfficeWorkbench-v1.0.0-Windows-x64-Setup.exe` | 双击下一步安装，自动创建开始菜单与桌面快捷方式 |
+| **Windows x64（精简便携版）** | `OfficeWorkbench-v1.0.0-Windows-x64-Lite-Portable.zip` | 不含 LibreOffice，体积更小，Word / PPT / Excel 核心自动化全可用 |
+| **macOS Apple Silicon (M1–M4)** | `OfficeWorkbench-v1.0.0-macOS-arm64.dmg` | 打开 `.dmg` 将 `OfficeWorkbench.app` 拖入「应用程序」双击启动 |
+| **macOS Intel (x86_64)** | `OfficeWorkbench-v1.0.0-macOS-x64.dmg` | 打开 `.dmg` 将 `OfficeWorkbench.app` 拖入「应用程序」双击启动 |
+| **Ubuntu / Debian Linux** | `office-workbench_1.0.0_amd64.deb` | `sudo apt install ./office-workbench_1.0.0_amd64.deb` 后从应用菜单启动 |
+| **通用 Linux x64** | `OfficeWorkbench-v1.0.0-Linux-x64.tar.gz` | 解压后运行 `./start.sh` 启动 |
+
+> 首次打开若触发系统安全提示：Windows 点击「更多信息 → 仍要运行」；macOS 右键应用点击「打开」（或执行 `xattr -cr /Applications/OfficeWorkbench.app`）。
 
 ## 核心特性
 

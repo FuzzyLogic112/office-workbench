@@ -1,15 +1,34 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
 
+IS_WIN = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+
+APP_NAME = "织办工作台" if IS_WIN else ("OfficeWorkbench" if IS_MAC else "office-workbench")
+ICON_PATH = (
+    str(ROOT / "packaging" / "app.ico")
+    if IS_WIN and (ROOT / "packaging" / "app.ico").is_file()
+    else (
+        str(ROOT / "packaging" / "app.icns")
+        if IS_MAC and (ROOT / "packaging" / "app.icns").is_file()
+        else None
+    )
+)
+
 datas = [
     (str(SRC / "office_workbench" / "web" / "static"), "office_workbench/web/static"),
     (str(ROOT / "recipes"), "recipes"),
-    (str(ROOT / "packaging" / "app.ico"), "packaging"),
 ]
+for icon_file in ("app.ico", "app.png"):
+    ip = ROOT / "packaging" / icon_file
+    if ip.is_file():
+        datas.append((str(ip), "packaging"))
+
 binaries = []
 hiddenimports = [
     "uvicorn.logging",
@@ -35,7 +54,7 @@ hiddenimports = [
     "lxml._elementpath",
 ]
 
-# Collect required package templates, DLLs, and data files
+# Collect required package templates, DLLs/dylibs/so libs, and data files
 for pkg in ("docx", "docxtpl", "pptx", "pypdfium2", "pypdfium2_raw"):
     try:
         d, b, h = collect_all(pkg)
@@ -74,6 +93,9 @@ excludes = [
     "plotly",
     "altair",
     "streamlit",
+    "botocore",
+    "boto3",
+    "pygame",
 ]
 
 a = Analysis(
@@ -96,14 +118,14 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="织办工作台",
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     console=False,
     disable_windowed_traceback=False,
-    icon=str(ROOT / "packaging" / "app.ico"),
+    icon=ICON_PATH,
 )
 
 coll = COLLECT(
@@ -113,5 +135,20 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="织办工作台",
+    name=APP_NAME,
 )
+
+if IS_MAC:
+    app = BUNDLE(
+        coll,
+        name="OfficeWorkbench.app",
+        icon=ICON_PATH,
+        bundle_identifier="com.fuzzylogic112.officeworkbench",
+        info_plist={
+            "CFBundleDisplayName": "织办工作台",
+            "CFBundleName": "OfficeWorkbench",
+            "CFBundleShortVersionString": "1.0.0",
+            "CFBundleVersion": "1.0.0",
+            "NSHighResolutionCapable": True,
+        },
+    )

@@ -29,6 +29,18 @@ _WINDOWS_SOFFICE_CANDIDATES: tuple[Path, ...] = (
     Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
 )
 
+_MACOS_SOFFICE_CANDIDATES: tuple[Path, ...] = (
+    Path("/Applications/LibreOffice.app/Contents/MacOS/soffice"),
+    Path("/opt/homebrew/bin/soffice"),
+    Path("/usr/local/bin/soffice"),
+)
+
+_LINUX_SOFFICE_CANDIDATES: tuple[Path, ...] = (
+    Path("/usr/bin/soffice"),
+    Path("/usr/bin/libreoffice"),
+    Path("/snap/bin/libreoffice"),
+)
+
 
 def detect_libreoffice(configured_path: str | None = None) -> Path | None:
     if configured_path:
@@ -46,7 +58,13 @@ def detect_libreoffice(configured_path: str | None = None) -> Path | None:
         found = shutil.which(cmd)
         if found:
             return Path(found)
-    for cand in _WINDOWS_SOFFICE_CANDIDATES:
+    if sys.platform.startswith("win"):
+        platform_candidates = _WINDOWS_SOFFICE_CANDIDATES
+    elif sys.platform == "darwin":
+        platform_candidates = _MACOS_SOFFICE_CANDIDATES
+    else:
+        platform_candidates = _LINUX_SOFFICE_CANDIDATES
+    for cand in platform_candidates:
         if cand.is_file():
             return cand
     return None

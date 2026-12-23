@@ -31,9 +31,25 @@ def get_app_dir() -> Path:
     return get_bundle_dir()
 
 
+def _default_user_data_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "OfficeWorkbench"
+    if sys.platform.startswith("win"):
+        local_app = os.environ.get("LOCALAPPDATA")
+        return (Path(local_app) / "OfficeWorkbench") if local_app else (Path.home() / ".office-workbench")
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return (Path(xdg) / "office-workbench") if xdg else (Path.home() / ".local" / "share" / "office-workbench")
+
+
 def get_writable_data_dir(app_dir: Path | None = None) -> Path:
-    """Return writable portable data dir next to exe, falling back to LocalAppData if read-only."""
+    """Return writable portable data dir next to exe, falling back to OS user data dir if read-only or inside a macOS .app."""
     target = (app_dir or get_app_dir()).resolve()
+    # Inside macOS .app/Contents/MacOS bundle, never mutate bundle internals; store user runs in Application Support
+    if app_dir is None and sys.platform == "darwin" and ".app/Contents/MacOS" in target.as_posix():
+        fallback = _default_user_data_dir()
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback.resolve()
+
     probe = target / f".officewb_write_probe_{os.getpid()}"
     try:
         target.mkdir(parents=True, exist_ok=True)
@@ -41,8 +57,7 @@ def get_writable_data_dir(app_dir: Path | None = None) -> Path:
         probe.unlink(missing_ok=True)
         return target
     except OSError:
-        local_app = os.environ.get("LOCALAPPDATA")
-        fallback = (Path(local_app) / "OfficeWorkbench") if local_app else (Path.home() / ".office-workbench")
+        fallback = _default_user_data_dir()
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback.resolve()
 
@@ -61,8 +76,10 @@ def get_bundled_libreoffice_candidates() -> list[Path]:
             Path("runtime") / "LibreOffice" / "program" / "soffice.com",
             Path("runtime") / "LibreOffice" / "program" / "soffice.exe",
             Path("runtime") / "LibreOffice" / "program" / "soffice",
+            Path("runtime") / "LibreOffice.app" / "Contents" / "MacOS" / "soffice",
             Path("LibreOffice") / "program" / "soffice.com",
             Path("LibreOffice") / "program" / "soffice.exe",
+            Path("LibreOffice") / "program" / "soffice",
         ):
             candidates.append(root / rel)
     return candidates

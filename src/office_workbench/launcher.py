@@ -51,17 +51,21 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
     sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
     win.geometry(f"460x285+{(sw - 460) // 2}+{(sh - 285) // 2}")
 
-    # Optional icon if bundled
-    for ico_cand in (
-        runtime.get_bundle_dir() / "packaging" / "app.ico",
-        runtime.get_app_dir() / "app.ico",
-    ):
-        if ico_cand.is_file():
-            try:
-                win.iconbitmap(str(ico_cand))
-            except Exception:
-                pass
-            break
+    ui_font = "Microsoft YaHei UI" if sys.platform.startswith("win") else ("PingFang SC" if sys.platform == "darwin" else "DejaVu Sans")
+    mono_font = "Consolas" if sys.platform.startswith("win") else ("Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono")
+
+    # Optional icon if bundled (Windows .ico)
+    if sys.platform.startswith("win"):
+        for ico_cand in (
+            runtime.get_bundle_dir() / "packaging" / "app.ico",
+            runtime.get_app_dir() / "app.ico",
+        ):
+            if ico_cand.is_file():
+                try:
+                    win.iconbitmap(str(ico_cand))
+                except Exception:
+                    pass
+                break
 
     card = tk.Frame(win, bg="#FFFFFF", bd=0, highlightthickness=1, highlightbackground="#D4DFEC")
     card.pack(fill="both", expand=True, padx=18, pady=18)
@@ -74,7 +78,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         text=" 运行中 ",
         bg="#E6F4EC",
         fg="#157347",
-        font=("Microsoft YaHei UI", 9, "bold"),
+        font=(ui_font, 9, "bold"),
         padx=6,
         pady=2,
     )
@@ -85,7 +89,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         text="织办工作台 · OfficeWorkbench",
         bg="#FFFFFF",
         fg="#111C2A",
-        font=("Microsoft YaHei UI", 13, "bold"),
+        font=(ui_font, 13, "bold"),
     ).pack(side="left")
 
     lo_status = (
@@ -99,7 +103,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         bg="#FFFFFF",
         fg="#44546A",
         justify="left",
-        font=("Microsoft YaHei UI", 9),
+        font=(ui_font, 9),
     ).pack(anchor="w", padx=20, pady=(2, 10))
 
     url_box = tk.Frame(card, bg="#F3F7FC", highlightthickness=1, highlightbackground="#DCE6F2")
@@ -109,7 +113,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         text=f"访问地址：{url}",
         bg="#F3F7FC",
         fg="#0071E3",
-        font=("Consolas", 10, "bold"),
+        font=(mono_font, 10, "bold"),
         padx=10,
         pady=7,
     ).pack(anchor="w")
@@ -126,7 +130,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         activebackground="#005EC0",
         activeforeground="#FFFFFF",
         relief="flat",
-        font=("Microsoft YaHei UI", 10, "bold"),
+        font=(ui_font, 10, "bold"),
         padx=14,
         pady=8,
         cursor="hand2",
@@ -140,7 +144,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         fg="#111C2A",
         activebackground="#DDE7F2",
         relief="flat",
-        font=("Microsoft YaHei UI", 9),
+        font=(ui_font, 9),
         padx=12,
         pady=8,
         cursor="hand2",
@@ -153,7 +157,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         text="关闭此窗口将自动安全停止本地服务",
         bg="#FFFFFF",
         fg="#6B7C93",
-        font=("Microsoft YaHei UI", 8.5),
+        font=(ui_font, 9),
     ).pack(side="left")
     tk.Button(
         foot,
@@ -163,7 +167,7 @@ def _run_tk_control_panel(url: str, runs_dir: Path, caps: dict, on_quit) -> None
         fg="#B42318",
         activebackground="#FAD7D4",
         relief="flat",
-        font=("Microsoft YaHei UI", 9),
+        font=(ui_font, 9),
         padx=10,
         pady=3,
         cursor="hand2",

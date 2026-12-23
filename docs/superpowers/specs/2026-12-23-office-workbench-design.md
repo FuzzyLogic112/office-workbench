@@ -1,7 +1,7 @@
 # OfficeWorkbench（织办工作台）设计文档
 
 > **状态**：已完成 Builder Check 评审修订，待用户最终确认  
-> **目标目录**：`d:\Downloads\Antigravity--project\office-workbench`（批准后创建）  
+> **目标目录**：`<workspace>/office-workbench`（批准后创建）  
 > **定位**：纯本地、零 AI、确定性、面向真实办公痛点的 Word / PPT / Excel 自动化工作台（本地 Web + CLI 双引擎）
 
 ---
