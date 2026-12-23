@@ -255,6 +255,23 @@ def clone_slide_shapes(src_slide: Any, dst_slide: Any) -> None:
             # Avoid cross-linking foreign package parts (charts/embedded OLE) that would duplicate ZIP names
             continue
 
+    # Preserve slide background fill / color / background image (<p:bg> under <p:cSld>)
+    bg_tag = qn("p:bg")
+    src_bg = src_slide._element.cSld.find(bg_tag)
+    if src_bg is not None:
+        dst_csld = dst_slide._element.cSld
+        existing_bg = dst_csld.find(bg_tag)
+        if existing_bg is not None:
+            dst_csld.remove(existing_bg)
+        new_bg = copy.deepcopy(src_bg)
+        for node in new_bg.iter():
+            for attr_name in list(node.attrib.keys()):
+                if attr_name.endswith("}embed") or attr_name.endswith("}link") or attr_name.endswith("}id"):
+                    old_val = node.attrib[attr_name]
+                    if old_val in r_id_map:
+                        node.attrib[attr_name] = r_id_map[old_val]
+        dst_csld.insert(0, new_bg)
+
     skip_tags = {qn("p:nvGrpSpPr"), qn("p:grpSpPr")}
     for child in list(src_slide.shapes._spTree):
         if child.tag in skip_tags:

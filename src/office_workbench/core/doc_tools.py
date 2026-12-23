@@ -79,8 +79,8 @@ def _extract_kv_from_doc(
                 unique_cells = []
                 seen_tc = set()
                 for c in row.cells:
-                    if id(c._tc) not in seen_tc:
-                        seen_tc.add(id(c._tc))
+                    if c._tc not in seen_tc:
+                        seen_tc.add(c._tc)
                         unique_cells.append(c.text.strip())
                 if len(unique_cells) >= 2 and len(unique_cells) % 2 == 0:
                     for i in range(0, len(unique_cells), 2):
@@ -158,10 +158,10 @@ def extract_word_tables(
                 continue
             # Deduplicate horizontally merged header cells & disambiguate duplicate header names
             raw_hdr_cells = []
-            seen_hdr_tc: set[int] = set()
+            seen_hdr_tc: set[Any] = set()
             for c in tbl.rows[0].cells:
-                if id(c._tc) not in seen_hdr_tc:
-                    seen_hdr_tc.add(id(c._tc))
+                if c._tc not in seen_hdr_tc:
+                    seen_hdr_tc.add(c._tc)
                     raw_hdr_cells.append(c.text.strip())
             hdrs: list[str] = []
             used_hdrs: set[str] = set()
@@ -184,10 +184,10 @@ def extract_word_tables(
             row_count = 0
             for r_idx, row in enumerate(tbl.rows[1:], start=2):
                 vals = []
-                seen_val_tc: set[int] = set()
+                seen_val_tc: set[Any] = set()
                 for c in row.cells:
-                    if id(c._tc) not in seen_val_tc:
-                        seen_val_tc.add(id(c._tc))
+                    if c._tc not in seen_val_tc:
+                        seen_val_tc.add(c._tc)
                         vals.append(c.text.strip())
                 if all(_is_empty(v) for v in vals):
                     continue
@@ -263,9 +263,9 @@ def _iter_word_tables_recursive(tables: Any):
         for row in tbl.rows:
             seen = set()
             for cell in row.cells:
-                if id(cell._tc) in seen:
+                if cell._tc in seen:
                     continue
-                seen.add(id(cell._tc))
+                seen.add(cell._tc)
                 yield from _iter_word_tables_recursive(cell.tables)
 
 
@@ -274,8 +274,8 @@ def _iter_word_paragraphs(doc: docx.Document):
 
     def _emit(paragraphs):
         for p in paragraphs:
-            if id(p._p) not in seen_p:
-                seen_p.add(id(p._p))
+            if p._p not in seen_p:
+                seen_p.add(p._p)
                 yield p
 
     yield from _emit(doc.paragraphs)
@@ -283,9 +283,9 @@ def _iter_word_paragraphs(doc: docx.Document):
         for row in tbl.rows:
             seen_tc = set()
             for cell in row.cells:
-                if id(cell._tc) in seen_tc:
+                if cell._tc in seen_tc:
                     continue
-                seen_tc.add(id(cell._tc))
+                seen_tc.add(cell._tc)
                 yield from _emit(cell.paragraphs)
 
     for sec in doc.sections:
@@ -370,7 +370,8 @@ def batch_replace_docs(
             if ext == ".docx":
                 doc = docx.Document(str(fpath))
                 for p in _iter_word_paragraphs(doc):
-                    text = p.text or ""
+                    all_runs = _paragraph_all_runs(p)
+                    text = "".join(r.text or "" for r in all_runs) if all_runs else (p.text or "")
                     if not text:
                         continue
                     if params.dry_run:
@@ -382,7 +383,6 @@ def batch_replace_docs(
                                     s1 = min(len(text), m.end() + 12)
                                     snippets.append(text[s0:s1])
                     else:
-                        all_runs = _paragraph_all_runs(p)
                         if all_runs:
                             file_hits += replace_runs_preserve_style(all_runs, compiled)
                         else:
