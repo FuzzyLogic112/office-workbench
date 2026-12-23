@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.superpowers/
+runs/
+user_recipes/
+demo_data/
+dist/
+build/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
