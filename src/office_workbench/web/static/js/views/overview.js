@@ -32,13 +32,13 @@ export function renderOverviewView(root, ctx) {
     <div class="grid-4" style="margin-bottom:18px;">
       <div class="stat-card">
         <div class="stat-label">核心文档引擎</div>
-        <div class="stat-value">Python ${escapeHtml(caps.python_version || "-")}</div>
-        <div class="stat-sub">Excel · Word · PPT 纯离线解析</div>
+        <div class="stat-value">${caps.standalone_bundle ? "全内置引擎" : `Python ${escapeHtml(caps.python_version || "-")}`}</div>
+        <div class="stat-sub">${caps.standalone_bundle ? `免安装便携版 (Python ${escapeHtml(caps.python_version || "-")}) · 离线解析` : "Excel · Word · PPT 纯离线解析"}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">LibreOffice 无头转换</div>
-        <div class="stat-value">${caps.libreoffice_available ? "已就绪" : "未安装"}</div>
-        <div class="stat-sub">${caps.libreoffice_available ? "支持 PDF / 旧格式转换" : "仅禁用转 PDF，其余功能正常"}</div>
+        <div class="stat-value">${caps.libreoffice_bundled ? "内置已就绪" : caps.libreoffice_available ? "已就绪" : "未安装"}</div>
+        <div class="stat-sub">${caps.libreoffice_bundled ? "已集成便携转换引擎 · 支持 PDF / 旧格式" : caps.libreoffice_available ? "支持 PDF / 旧格式转换" : "仅禁用转 PDF，其余功能正常"}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">中文字体探测</div>

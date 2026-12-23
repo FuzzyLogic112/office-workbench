@@ -15,13 +15,32 @@
 
 ## 快速开始
 
-### 1. 安装（本地开发模式）
+### 方式一：全内置免安装绿色版（推荐给非技术同事，双击即用）
+
+无需安装 Python、无需 `pip`、无需安装 Microsoft Office 或 LibreOffice：
+
+1. 直接分发构建好的 `dist/织办工作台/` 文件夹（或压缩包 `dist/织办工作台_全内置免安装版.zip` 解压到任意目录）。
+2. 双击目录里的 **`织办工作台.exe`**，弹出轻量本地控制卡后会自动打开浏览器工作台。
+3. 所有 Python 运行时、三件套文档引擎与便携 LibreOffice 均已集成在目录内；不使用时点击控制卡上的「安全退出」即可彻底关闭本地服务。
+
+> 如需在开发机上重新打包分发包，运行：
+> ```bash
+> # 全内置免安装版（含便携 LibreOffice，支持全离线转 PDF / 旧格式转换）+ 自动输出 .zip
+> python scripts/build_portable.py --zip
+>
+> # 精简免安装版（不含 LibreOffice，体积更小，核心三件套功能全可用）
+> python scripts/build_portable.py --lite --zip
+> ```
+
+### 方式二：源码开发模式
+
+#### 1. 安装
 
 ```bash
 pip install -e .
 ```
 
-### 2. 启动本地 Web 工作台
+#### 2. 启动本地 Web 工作台
 
 Windows 直接双击 `start.bat`，或在终端执行：
 
@@ -31,7 +50,7 @@ officewb serve --host 127.0.0.1 --port 8765
 
 浏览器将自动打开 `http://127.0.0.1:8765`。
 
-### 3. 命令行（CLI）常用示例
+#### 3. 命令行（CLI）常用示例
 
 ```bash
 # 环境自检（Python、LibreOffice、中文字体）

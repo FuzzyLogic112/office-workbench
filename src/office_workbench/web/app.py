@@ -84,7 +84,13 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             ),
         ).model_dump()
 
+    from office_workbench import runtime
+
     static_dir = Path(__file__).resolve().parent / "static"
+    if not static_dir.is_dir():
+        alt = runtime.get_bundle_dir() / "office_workbench" / "web" / "static"
+        if alt.is_dir():
+            static_dir = alt
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 

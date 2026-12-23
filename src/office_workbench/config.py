@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from office_workbench import runtime
+
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".xlsx",
@@ -28,18 +30,9 @@ ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
 IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg"})
 
 
-def _default_project_root() -> Path:
-    here = Path(__file__).resolve()
-    # src/office_workbench/config.py -> repo root is 3 levels up if src-layout
-    candidate = here.parents[2]
-    if (candidate / "recipes").exists() or (candidate / "pyproject.toml").exists():
-        return candidate
-    return Path.cwd()
-
-
 @dataclass
 class AppConfig:
-    base_dir: Path = field(default_factory=_default_project_root)
+    base_dir: Path | None = None
     runs_dir: Path | None = None
     recipes_dir: Path | None = None
     user_recipes_dir: Path | None = None
@@ -49,19 +42,30 @@ class AppConfig:
     soffice_path: str | None = field(default_factory=lambda: os.environ.get("OFFICEWB_SOFFICE_PATH"))
 
     def __post_init__(self) -> None:
-        self.base_dir = Path(self.base_dir).resolve()
+        explicit_base = self.base_dir is not None
+        if explicit_base:
+            self.base_dir = Path(self.base_dir).resolve()
+            data_root = self.base_dir
+            bundle_root = self.base_dir
+        else:
+            bundle_root = runtime.get_bundle_dir()
+            data_root = runtime.get_writable_data_dir(runtime.get_app_dir()) if runtime.is_frozen() else bundle_root
+            self.base_dir = data_root
+
         if self.runs_dir is None:
             env_runs = os.environ.get("OFFICEWB_RUNS_DIR")
-            self.runs_dir = Path(env_runs).resolve() if env_runs else (self.base_dir / "runs")
+            self.runs_dir = Path(env_runs).resolve() if env_runs else (data_root / "runs")
         else:
             self.runs_dir = Path(self.runs_dir).resolve()
+
         if self.recipes_dir is None:
-            self.recipes_dir = self.base_dir / "recipes"
+            self.recipes_dir = bundle_root / "recipes"
         else:
             self.recipes_dir = Path(self.recipes_dir).resolve()
+
         if self.user_recipes_dir is None:
             env_ur = os.environ.get("OFFICEWB_USER_RECIPES_DIR")
-            self.user_recipes_dir = Path(env_ur).resolve() if env_ur else (self.base_dir / "user_recipes")
+            self.user_recipes_dir = Path(env_ur).resolve() if env_ur else (data_root / "user_recipes")
         else:
             self.user_recipes_dir = Path(self.user_recipes_dir).resolve()
 

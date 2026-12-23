@@ -13,6 +13,7 @@ from typing import Any
 import pypdfium2 as pdfium
 from PIL import Image
 
+from office_workbench import runtime
 from office_workbench.config import AppConfig, get_config
 from office_workbench.core.fonts import detect_cjk_font
 from office_workbench.core.sandbox import RunSandbox
@@ -37,6 +38,10 @@ def detect_libreoffice(configured_path: str | None = None) -> Path | None:
     env_p = os.environ.get("OFFICEWB_SOFFICE_PATH")
     if env_p and Path(env_p).is_file():
         return Path(env_p)
+    # Prioritize bundled portable LibreOffice inside the standalone release folder
+    for cand in runtime.get_bundled_libreoffice_candidates():
+        if cand.is_file():
+            return cand
     for cmd in ("soffice.com", "soffice", "libreoffice"):
         found = shutil.which(cmd)
         if found:
@@ -47,6 +52,13 @@ def detect_libreoffice(configured_path: str | None = None) -> Path | None:
     return None
 
 
+def _is_bundled_libreoffice(soffice: Path | None) -> bool:
+    if soffice is None:
+        return False
+    resolved = soffice.resolve()
+    return any(cand.resolve() == resolved for cand in runtime.get_bundled_libreoffice_candidates())
+
+
 def get_capabilities(config: AppConfig | None = None) -> dict[str, Any]:
     cfg = config or get_config()
     soffice = detect_libreoffice(cfg.soffice_path)
@@ -54,12 +66,14 @@ def get_capabilities(config: AppConfig | None = None) -> dict[str, Any]:
     return {
         "python_version": sys.version.split()[0],
         "libreoffice_available": soffice is not None,
+        "libreoffice_bundled": _is_bundled_libreoffice(soffice),
         "libreoffice_path": str(soffice) if soffice else None,
         "cjk_font": cjk_font,
         "pdf_renderer": "pypdfium2",
         "ai_enabled": False,
         "offline_mode": True,
-        "supported_formats": ["xlsx", "docx", "pptx", "pdf", "png"]
+        "standalone_bundle": runtime.is_frozen(),
+        "supported_formats": ["xlsx", "csv", "docx", "pptx", "pdf", "png"]
         + (["doc", "xls", "ppt"] if soffice else []),
     }
 
@@ -100,13 +114,16 @@ def convert_via_libreoffice(
                 str(out_dir),
                 str(src),
             ]
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
+            run_kwargs: dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "timeout": timeout_seconds,
+                "check": False,
+            }
+            no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if no_window:
+                run_kwargs["creationflags"] = no_window
+            proc = subprocess.run(cmd, **run_kwargs)
             if proc.returncode != 0:
                 err_msg = (proc.stderr or proc.stdout or "").strip()
                 raise RuntimeError(f"LibreOffice 转换失败（退出码 {proc.returncode}）：{err_msg}")
