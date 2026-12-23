@@ -301,9 +301,9 @@ export function renderPipelineView(root, ctx) {
         card.innerHTML = `
           <div class="step-card-head">
             <div class="sub-row" style="margin:0;flex:1;">
-              <strong>第 ${idx + 1} 步</strong>
+              <span class="step-label-tag">第 ${idx + 1} 步</span>
               <input class="mono st-id" type="text" value="${escapeHtml(step.id)}" style="max-width:150px;" placeholder="步骤 ID" />
-              <select class="st-act" style="max-width:250px;">
+              <select class="st-act" style="max-width:260px;">
                 ${appState.actionSchemas
                   .map(
                     (a) =>

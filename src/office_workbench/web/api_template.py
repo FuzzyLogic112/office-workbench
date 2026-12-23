@@ -14,7 +14,7 @@ from office_workbench.web.jobs import JobManager, stage_asset_uploads, stage_upl
 
 router = APIRouter(prefix="/api/template", tags=["template"])
 _TPL_EXTS = frozenset({".docx", ".pptx"})
-_XLSX_EXTS = frozenset({".xlsx", ".xlsm"})
+_XLSX_EXTS = frozenset({".xlsx", ".xlsm", ".csv"})
 
 
 def _parse_json(raw: str) -> dict:

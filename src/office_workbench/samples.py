@@ -65,7 +65,7 @@ def generate_all_samples(out_dir: Path) -> dict[str, list[Path]]:
     word_tpl = s1_dir / "经营月报模板.docx"
     wdoc = docx.Document()
     wdoc.add_heading("{{ 汇报月份 }} 区域经营汇总月报", level=1)
-    wdoc.add_paragraph("统计部门数（含汇总行）：{{ summary.count }}｜销售额总计参考：{{ summary.销售额_sum_max }} 万元")
+    wdoc.add_paragraph("统计部门数：{{ summary.count }}｜销售额总计：{{ summary.销售额_sum_sum }} 万元")
     tbl = wdoc.add_table(rows=4, cols=3)
     tbl.cell(0, 0).text = "部门"
     tbl.cell(0, 1).text = "销售额合计（万元）"

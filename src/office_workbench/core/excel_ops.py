@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import csv
 import math
 import re
 import time
@@ -97,11 +98,92 @@ def _is_empty(val: Any) -> bool:
     return False
 
 
+def _deduplicate_headers(
+    header_vals: list[Any],
+    file_name: str,
+    sheet_title: str,
+) -> tuple[list[str], list[WarningItem]]:
+    while header_vals and (header_vals[-1] is None or str(header_vals[-1]).strip() == ""):
+        header_vals.pop()
+    headers: list[str] = []
+    used_headers: set[str] = set()
+    warnings: list[WarningItem] = []
+    for idx, h in enumerate(header_vals):
+        base = str(h).strip() if h is not None and str(h).strip() != "" else f"未命名列_{idx + 1}"
+        if base in used_headers:
+            suffix_n = 2
+            deduped = f"{base}_{suffix_n}"
+            while deduped in used_headers:
+                suffix_n += 1
+                deduped = f"{base}_{suffix_n}"
+            warnings.append(
+                WarningItem(
+                    code="DUPLICATE_COLUMN",
+                    message=f"文件 {file_name} 工作表 {sheet_title} 存在重复列名「{base}」，已自动重命名为「{deduped}」",
+                    file=file_name,
+                )
+            )
+            used_headers.add(deduped)
+            headers.append(deduped)
+        else:
+            used_headers.add(base)
+            headers.append(base)
+    return headers, warnings
+
+
+def _read_csv_with_rows(
+    file_path: Path,
+    header_row: int = 1,
+) -> tuple[str, list[str], list[tuple[int, list[Any]]], list[WarningItem]]:
+    raw_bytes = file_path.read_bytes()
+    text: str | None = None
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            text = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw_bytes.decode("utf-8", errors="replace")
+
+    raw_rows = list(csv.reader(text.splitlines()))
+    if len(raw_rows) < header_row:
+        return "CSV", [], [], []
+
+    headers, warnings = _deduplicate_headers(list(raw_rows[header_row - 1]), file_path.name, "CSV")
+    col_count = len(headers)
+    indexed_rows: list[tuple[int, list[Any]]] = []
+    for offset, raw_row in enumerate(raw_rows[header_row:], start=1):
+        excel_row_num = header_row + offset
+        sliced: list[Any] = [c if c != "" else None for c in raw_row[:col_count]]
+        if len(sliced) < col_count:
+            sliced.extend([None] * (col_count - len(sliced)))
+        if all(_is_empty(v) for v in sliced):
+            continue
+        indexed_rows.append((excel_row_num, sliced))
+    return "CSV", headers, indexed_rows, warnings
+
+
+def get_tabular_sheet_names(file_path: Path) -> list[str]:
+    file_path = Path(file_path)
+    if file_path.suffix.lower() == ".csv":
+        return ["CSV"]
+    wb = openpyxl.load_workbook(file_path, data_only=True)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
+
+
 def _read_sheet_table_with_rows(
     file_path: Path,
     sheet_name: str | None = None,
     header_row: int = 1,
 ) -> tuple[str, list[str], list[tuple[int, list[Any]]], list[WarningItem]]:
+    file_path = Path(file_path)
+    if file_path.suffix.lower() == ".csv":
+        return _read_csv_with_rows(file_path, header_row=header_row)
+
     wb = openpyxl.load_workbook(file_path, data_only=True)
     try:
         if sheet_name is not None:
@@ -111,48 +193,92 @@ def _read_sheet_table_with_rows(
         else:
             ws = wb.active
 
-        warnings: list[WarningItem] = []
         raw_rows = list(ws.iter_rows(values_only=True))
         if len(raw_rows) < header_row:
-            return ws.title, [], [], warnings
+            return ws.title, [], [], []
 
-        header_vals = list(raw_rows[header_row - 1])
-        while header_vals and header_vals[-1] is None:
-            header_vals.pop()
+        headers, warnings = _deduplicate_headers(list(raw_rows[header_row - 1]), file_path.name, ws.title)
+        col_count = len(headers)
 
-        headers: list[str] = []
-        used_headers: set[str] = set()
-        for idx, h in enumerate(header_vals):
-            base = str(h).strip() if h is not None and str(h).strip() != "" else f"未命名列_{idx + 1}"
-            if base in used_headers:
-                suffix_n = 2
-                deduped = f"{base}_{suffix_n}"
-                while deduped in used_headers:
-                    suffix_n += 1
-                    deduped = f"{base}_{suffix_n}"
-                warnings.append(
-                    WarningItem(
-                        code="DUPLICATE_COLUMN",
-                        message=f"文件 {file_path.name} 工作表 {ws.title} 存在重复列名「{base}」，已自动重命名为「{deduped}」",
-                        file=file_path.name,
-                    )
+        # Propagate top-left values across merged data-region cells so split/aggregate don't misclassify as 未分类
+        merged_fill_map: dict[tuple[int, int], Any] = {}
+        merged_data_ranges = 0
+        for mrange in ws.merged_cells.ranges:
+            if mrange.max_row <= header_row or mrange.min_col > col_count:
+                continue
+            top_val = ws.cell(row=mrange.min_row, column=mrange.min_col).value
+            if _is_empty(top_val):
+                continue
+            merged_data_ranges += 1
+            for rr in range(max(mrange.min_row, header_row + 1), mrange.max_row + 1):
+                for cc in range(mrange.min_col, min(mrange.max_col, col_count) + 1):
+                    merged_fill_map[(rr, cc)] = top_val
+
+        if merged_data_ranges > 0:
+            warnings.append(
+                WarningItem(
+                    code="MERGED_DATA_CELLS",
+                    message=f"文件 {file_path.name} 工作表 {ws.title} 数据区包含 {merged_data_ranges} 处合并单元格，已自动填充合并主值以防拆表或汇总错位",
+                    file=file_path.name,
                 )
-                used_headers.add(deduped)
-                headers.append(deduped)
-            else:
-                used_headers.add(base)
-                headers.append(base)
+            )
 
         indexed_rows: list[tuple[int, list[Any]]] = []
-        col_count = len(headers)
+        none_coords: list[tuple[int, int]] = []
         for offset, raw_row in enumerate(raw_rows[header_row:], start=1):
             excel_row_num = header_row + offset
             sliced = list(raw_row[:col_count])
             if len(sliced) < col_count:
                 sliced.extend([None] * (col_count - len(sliced)))
+            for c_idx in range(col_count):
+                if sliced[c_idx] is None:
+                    filled = merged_fill_map.get((excel_row_num, c_idx + 1))
+                    if filled is not None:
+                        sliced[c_idx] = filled
+                    elif offset <= 500:
+                        none_coords.append((excel_row_num, c_idx + 1))
             if all(_is_empty(v) for v in sliced):
                 continue
             indexed_rows.append((excel_row_num, sliced))
+
+        # Detect uncached Excel formulas (data_only=True reads them as None) and alert the user explicitly
+        if none_coords:
+            none_by_row: dict[int, set[int]] = {}
+            for r_num, c_num in none_coords:
+                none_by_row.setdefault(r_num, set()).add(c_num)
+            wb_f = openpyxl.load_workbook(file_path, data_only=False, read_only=True)
+            try:
+                ws_f = wb_f[ws.title]
+                uncached_cnt = 0
+                sample_formula = ""
+                max_check_row = max(none_by_row.keys())
+                for r_idx_f, f_row in enumerate(
+                    ws_f.iter_rows(min_row=header_row + 1, max_row=max_check_row, max_col=col_count, values_only=True),
+                    start=header_row + 1,
+                ):
+                    cols_to_check = none_by_row.get(r_idx_f)
+                    if not cols_to_check:
+                        continue
+                    for c_num in cols_to_check:
+                        if c_num - 1 < len(f_row):
+                            fv = f_row[c_num - 1]
+                            if isinstance(fv, str) and fv.startswith("="):
+                                uncached_cnt += 1
+                                if not sample_formula:
+                                    sample_formula = fv
+                if uncached_cnt > 0:
+                    warnings.append(
+                        WarningItem(
+                            code="UNCACHED_FORMULA",
+                            message=(
+                                f"文件 {file_path.name} 工作表 {ws.title} 检测到至少 {uncached_cnt} 个未缓存计算结果的公式单元格（如 {sample_formula}），"
+                                "离线读取会得到空值；建议先用 Excel/LibreOffice 保存重算，或在「格式转换」中转为 .xlsx。"
+                            ),
+                            file=file_path.name,
+                        )
+                    )
+            finally:
+                wb_f.close()
 
         return ws.title, headers, indexed_rows, warnings
     finally:
@@ -171,11 +297,7 @@ def _read_sheet_table(
 
 
 def preview_excel(file: Path, sheet_name: str | None = None, header_row: int = 1, max_rows: int = 5) -> dict[str, Any]:
-    wb = openpyxl.load_workbook(file, data_only=True)
-    try:
-        sheet_names = list(wb.sheetnames)
-    finally:
-        wb.close()
+    sheet_names = get_tabular_sheet_names(file)
     selected, headers, rows, warnings = _read_sheet_table(file, sheet_name=sheet_name, header_row=header_row)
     sample = [dict(zip(headers, r)) for r in rows[:max_rows]]
     return {
@@ -198,11 +320,9 @@ def merge_excels(files: list[Path], params: ExcelMergeParams, sandbox: RunSandbo
     for fpath in files:
         fpath = Path(fpath)
         try:
-            wb = openpyxl.load_workbook(fpath, data_only=True)
-            sheet_names = list(wb.sheetnames)
-            wb.close()
+            sheet_names = get_tabular_sheet_names(fpath)
         except Exception as exc:
-            err_msg = f"读取 Excel 失败：{exc}"
+            err_msg = f"读取表格失败：{exc}"
             file_results.append(FileResult(input_name=fpath.name, status="failed", error=err_msg))
             warnings.append(WarningItem(code="XLSX_READ_FAILED", message=f"文件 {fpath.name} {err_msg}", file=fpath.name))
             continue
@@ -321,23 +441,24 @@ def split_excel(file: Path, params: ExcelSplitParams, sandbox: RunSandbox) -> Ru
     warnings: list[WarningItem] = []
 
     try:
-        wb_src = openpyxl.load_workbook(file, data_only=False)
-        ws_src = wb_src[params.sheet_name] if params.sheet_name else wb_src.active
         header_styles = []
         col_widths: dict[int, float | None] = {}
-        for col_idx in range(1, ws_src.max_column + 1):
-            c = ws_src.cell(row=params.header_row, column=col_idx)
-            header_styles.append(
-                {
-                    "font": copy.copy(c.font),
-                    "fill": copy.copy(c.fill),
-                    "border": copy.copy(c.border),
-                    "alignment": copy.copy(c.alignment),
-                    "number_format": c.number_format,
-                }
-            )
-            col_widths[col_idx] = ws_src.column_dimensions[get_column_letter(col_idx)].width
-        wb_src.close()
+        if file.suffix.lower() != ".csv":
+            wb_src = openpyxl.load_workbook(file, data_only=False)
+            ws_src = wb_src[params.sheet_name] if params.sheet_name else wb_src.active
+            for col_idx in range(1, ws_src.max_column + 1):
+                c = ws_src.cell(row=params.header_row, column=col_idx)
+                header_styles.append(
+                    {
+                        "font": copy.copy(c.font),
+                        "fill": copy.copy(c.fill),
+                        "border": copy.copy(c.border),
+                        "alignment": copy.copy(c.alignment),
+                        "number_format": c.number_format,
+                    }
+                )
+                col_widths[col_idx] = ws_src.column_dimensions[get_column_letter(col_idx)].width
+            wb_src.close()
 
         _, headers, rows, w_list = _read_sheet_table(file, sheet_name=params.sheet_name, header_row=params.header_row)
         warnings.extend(w_list)
@@ -706,7 +827,12 @@ def _index_by_key(
         key_parts = []
         for kc in key_columns:
             v = rec.get(kc)
-            s = "" if _is_empty(v) else (str(v).strip() if ignore_whitespace else str(v))
+            if _is_empty(v):
+                s = ""
+            elif isinstance(v, float) and math.isfinite(v) and v.is_integer():
+                s = str(int(v))
+            else:
+                s = str(v).strip() if ignore_whitespace else str(v)
             key_parts.append(s)
         key = tuple(key_parts)
         if key in indexed:
@@ -776,7 +902,19 @@ def diff_excels(old_file: Path, new_file: Path, params: ExcelDiffParams, sandbox
         return report
 
     if params.compare_columns:
-        compare_cols = [c for c in params.compare_columns if c in old_headers and c in new_headers and c not in params.key_columns]
+        compare_cols = []
+        for c in params.compare_columns:
+            if c in params.key_columns:
+                continue
+            if c in old_headers and c in new_headers:
+                compare_cols.append(c)
+            else:
+                warnings.append(
+                    WarningItem(
+                        code="MISSING_COMPARE_COLUMN",
+                        message=f"指定对比列「{c}」在旧表或新表中不存在，已跳过",
+                    )
+                )
     else:
         compare_cols = [c for c in new_headers if c in old_headers and c not in params.key_columns]
 
@@ -1012,6 +1150,15 @@ def aggregate_excel(file: Path, params: ExcelAggregateParams, sandbox: RunSandbo
         ws_out.append(total_row)
 
     style_worksheet(ws_out, bold_last_row=params.include_total_row and len(result_df) > 0)
+    # Apply readable numeric formatting to aggregated value columns
+    metric_start_col = len(params.group_by) + 1
+    for offset, (_, _, func) in enumerate(agg_col_names):
+        col_idx = metric_start_col + offset
+        num_fmt = "#,##0" if func == "count" else "#,##0.00"
+        for r_idx in range(2, ws_out.max_row + 1):
+            c = ws_out.cell(row=r_idx, column=col_idx)
+            if isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                c.number_format = num_fmt
 
     if params.add_bar_chart and len(result_df) > 0 and agg_col_names:
         chart = BarChart()

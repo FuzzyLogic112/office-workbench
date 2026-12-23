@@ -140,9 +140,9 @@ def cmd_serve(host: str, port: int, no_browser: bool, runs_dir: str | None) -> N
     import uvicorn
     from office_workbench.web.app import create_app
 
-    if host in {"0.0.0.0", "::"}:
+    if host not in {"127.0.0.1", "localhost", "::1"}:
         click.echo(
-            "安全提示：你正在将本地工作台绑定到 0.0.0.0（局域网所有设备可访问且无登录鉴权），请仅在可信内网使用！"
+            f"安全提示：你正在将本地工作台绑定到非回环地址 {host}（局域网设备可访问且无登录鉴权），请仅在可信内网使用！"
         )
 
     cfg = get_config()
@@ -461,15 +461,19 @@ def docs_group() -> None:
 @docs_group.command("extract-tables", help="将多份 Word 登记表反向汇总到 Excel 台账。")
 @click.argument("files", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--mode", type=click.Choice(["kv_form", "row_table"]), default="kv_form")
+@click.option("--direction", type=click.Choice(["right", "below"]), default="right")
+@click.option("--table-index", default=0, type=int)
 @click.option("--field", "fields", multiple=True, help="要抽取的字段标签。")
 @click.option("--required", "required_fields", multiple=True, help="必填校验字段。")
 @click.option("--output-name", default="extracted_tables.xlsx")
 @click.option("--runs-dir", default=None)
 @click.option("--json", "as_json", is_flag=True)
-def cmd_docs_extract(files, mode, fields, required_fields, output_name, runs_dir, as_json):
+def cmd_docs_extract(files, mode, direction, table_index, fields, required_fields, output_name, runs_dir, as_json):
     sb = _make_sandbox(runs_dir, "docs.extract_word_tables")
     params = WordExtractTablesParams(
         mode=mode,
+        label_direction=direction,
+        table_index=table_index,
         field_labels=list(fields),
         required_fields=list(required_fields),
         output_name=output_name,
@@ -481,17 +485,18 @@ def cmd_docs_extract(files, mode, fields, required_fields, output_name, runs_dir
 @click.argument("files", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--rule", "rules", multiple=True, required=True, help="替换规则，格式 查找词=>替换词。")
 @click.option("--regex", "use_regex", is_flag=True)
+@click.option("--ignore-case", is_flag=True)
 @click.option("--dry-run", is_flag=True)
 @click.option("--runs-dir", default=None)
 @click.option("--json", "as_json", is_flag=True)
-def cmd_docs_replace(files, rules, use_regex, dry_run, runs_dir, as_json):
+def cmd_docs_replace(files, rules, use_regex, ignore_case, dry_run, runs_dir, as_json):
     sb = _make_sandbox(runs_dir, "docs.batch_replace")
     parsed_rules = []
     for item in rules:
         if "=>" not in item:
             raise click.BadParameter(f"替换规则格式为 查找词=>替换词，收到：{item}")
         fnd, rep = item.split("=>", 1)
-        parsed_rules.append(ReplaceRule(find=fnd, replace=rep, use_regex=use_regex))
+        parsed_rules.append(ReplaceRule(find=fnd, replace=rep, use_regex=use_regex, case_sensitive=not ignore_case))
     params = BatchReplaceParams(rules=parsed_rules, dry_run=dry_run)
     _emit_report(batch_replace_docs([Path(f) for f in files], params, sb), as_json)
 

@@ -27,6 +27,7 @@ from office_workbench.core.excel_ops import (
     _read_sheet_table,
     _read_sheet_table_with_rows,
     _try_parse_numeric,
+    get_tabular_sheet_names,
 )
 from office_workbench.core.fonts import configure_matplotlib_cjk
 from office_workbench.core.sandbox import RunSandbox
@@ -81,7 +82,8 @@ def replace_runs_preserve_style(
         for m in reversed(matches):
             m_start, m_end = m.start(), m.end()
             new_str = repl_fn(m)
-            total_hits += 1
+            if new_str == m.group(0):
+                continue
 
             overlapping = [
                 (r_idx, r_s, r_e)
@@ -90,6 +92,7 @@ def replace_runs_preserve_style(
             ]
             if not overlapping:
                 continue
+            total_hits += 1
 
             first_idx, first_s, first_e = overlapping[0]
             first_text = runs[first_idx].text or ""
@@ -354,9 +357,7 @@ def inspect_ppt_template(
                 if not key.startswith(("img:", "chart:")):
                     text_vars.add(key)
 
-    wb = openpyxl.load_workbook(excel_path, data_only=True)
-    sheet_names = list(wb.sheetnames)
-    wb.close()
+    sheet_names = get_tabular_sheet_names(excel_path)
 
     selected, headers, indexed_rows, _ = _read_sheet_table_with_rows(
         excel_path, sheet_name=sheet_name, header_row=header_row
@@ -700,10 +701,8 @@ def _build_dashboard_scalars(
             if not _is_empty(val):
                 scalars[col] = val
 
-    # Priority 2: KPI / 指标 / summary two-column sheet
-    wb = openpyxl.load_workbook(excel_path, data_only=True)
-    sheet_names = list(wb.sheetnames)
-    wb.close()
+    # Priority 2: KPI / 指标 / summary two-column sheet (for multi-sheet Excel workbooks)
+    sheet_names = get_tabular_sheet_names(excel_path)
     for cand in ("KPI", "kpi", "指标", "summary", "Summary"):
         if cand in sheet_names:
             _, _, kv_rows, _ = _read_sheet_table(excel_path, sheet_name=cand, header_row=1)

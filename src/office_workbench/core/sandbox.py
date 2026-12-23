@@ -80,7 +80,8 @@ class RunSandbox:
 
         stem = Path(sanitized).stem
         suffix = Path(sanitized).suffix
-        if stem.upper() in _WINDOWS_RESERVED_NAMES:
+        first_part = stem.split(".")[0].upper()
+        if stem.upper() in _WINDOWS_RESERVED_NAMES or first_part in _WINDOWS_RESERVED_NAMES:
             stem = f"_{stem}"
 
         if len(stem) + len(suffix) > max_length:

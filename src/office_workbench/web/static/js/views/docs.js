@@ -1,5 +1,6 @@
 import { apiPostForm, pollRun } from "../api.js";
-import { appState, escapeHtml, showToast } from "../state.js";
+import { createDropZone } from "../dropzone.js";
+import { appState, showToast } from "../state.js";
 
 const TABS = [
   { id: "extract", label: "Word 表格反向汇总" },
@@ -16,7 +17,7 @@ export function renderDocsView(root, ctx) {
     root.innerHTML = `
       <div class="page-header">
         <h1>Word &amp; PPT 批量工具箱</h1>
-        <p>反向采集几十份 Word 登记表成 Excel、跨文档保留样式查找替换、批量合并与离线 PDF/长图交付。</p>
+        <p>反向采集几十份 Word 登记表成 Excel、跨文档保留样式查找替换（含超链接与干跑预检）、拖拽排序合并与离线交付。</p>
       </div>
       <div class="tab-bar">
         ${TABS.map(
@@ -60,11 +61,8 @@ export function renderDocsView(root, ctx) {
       host.innerHTML = `
         <div class="panel">
           <div class="panel-title"><span>批量提取 Word 登记表汇总到 Excel</span></div>
-          <div class="file-drop">
-            <input id="d-files" type="file" accept=".docx" multiple />
-            <div class="field-hint">可一次上传几十份同构 Word 表格，自动输出「汇总数据」与「缺漏汇总」两个工作表。</div>
-          </div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div id="dz-ext"></div>
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field">
               <label>提取模式</label>
               <select id="d-mode">
@@ -93,12 +91,18 @@ export function renderDocsView(root, ctx) {
           </div>
         </div>
       `;
+      const dz = createDropZone(host.querySelector("#dz-ext"), {
+        accept: ".docx",
+        multiple: true,
+        title: "拖拽多份 .docx 登记表到这里",
+        hint: "自动输出「汇总数据」与「缺漏汇总」两个工作表，支持在线预览结果。",
+      });
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const files = host.querySelector("#d-files").files;
-        if (!files || files.length === 0) return showToast("请选择至少 1 份 .docx 文档", true);
+        const files = dz.getFiles();
+        if (files.length === 0) return showToast("请选择至少 1 份 .docx 文档", true);
         const splitCsv = (s) => s.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
         const fd = new FormData();
-        Array.from(files).forEach((f) => fd.append("files", f));
+        files.forEach((f) => fd.append("files", f));
         fd.append(
           "params_json",
           JSON.stringify({
@@ -114,17 +118,15 @@ export function renderDocsView(root, ctx) {
       host.innerHTML = `
         <div class="panel">
           <div class="panel-title"><span>Word / PPT 跨文档批量查找替换</span></div>
-          <div class="file-drop">
-            <input id="r-files" type="file" accept=".docx,.pptx" multiple />
-            <div class="field-hint">覆盖 Word 正文/表格/页眉页脚、PPT 文本框/组合形状/表格/备注，跨 Run 尽量保留原格式。</div>
-          </div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div id="dz-rep"></div>
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field full">
               <label>替换规则（每行一条，格式：查找词=>替换词）*</label>
               <textarea id="r-rules" class="mono" rows="4" placeholder="旧公司名称=>新科技有限公司&#10;2025年=>2026年"></textarea>
             </div>
             <div class="field full">
               <label class="checkbox-row"><input id="r-regex" type="checkbox" /><span>按正则表达式匹配</span></label>
+              <label class="checkbox-row"><input id="r-icase" type="checkbox" /><span>忽略英文大小写</span></label>
             </div>
           </div>
           <div class="btn-row">
@@ -133,10 +135,17 @@ export function renderDocsView(root, ctx) {
           </div>
         </div>
       `;
+      const dz = createDropZone(host.querySelector("#dz-rep"), {
+        accept: ".docx,.pptx",
+        multiple: true,
+        title: "拖拽多份 Word 或 PPT 到这里",
+        hint: "覆盖正文、超链接、表格、页眉页脚与 PPT 组合形状/备注，跨 Run 保留原样式。",
+      });
       const submitReplace = (dryRun, btn) => {
-        const files = host.querySelector("#r-files").files;
-        if (!files || files.length === 0) return showToast("请选择 .docx 或 .pptx 文件", true);
+        const files = dz.getFiles();
+        if (files.length === 0) return showToast("请选择 .docx 或 .pptx 文件", true);
         const useRegex = host.querySelector("#r-regex").checked;
+        const caseSensitive = !host.querySelector("#r-icase").checked;
         const rules = host
           .querySelector("#r-rules")
           .value.split(/\r?\n/)
@@ -145,12 +154,12 @@ export function renderDocsView(root, ctx) {
           .map((l) => {
             const idx = l.indexOf("=>");
             if (idx < 0) return null;
-            return { find: l.slice(0, idx), replace: l.slice(idx + 2), use_regex: useRegex };
+            return { find: l.slice(0, idx), replace: l.slice(idx + 2), use_regex: useRegex, case_sensitive: caseSensitive };
           })
           .filter(Boolean);
         if (rules.length === 0) return showToast("请按「查找词=>替换词」填写至少一条规则", true);
         const fd = new FormData();
-        Array.from(files).forEach((f) => fd.append("files", f));
+        files.forEach((f) => fd.append("files", f));
         fd.append("params_json", JSON.stringify({ rules, dry_run: dryRun }));
         runJob("/api/docs/replace", fd, btn);
       };
@@ -161,41 +170,49 @@ export function renderDocsView(root, ctx) {
         <div class="grid-2">
           <div class="panel">
             <div class="panel-title"><span>合并多份 Word (.docx)</span></div>
-            <div class="file-drop">
-              <input id="mw-files" type="file" accept=".docx" multiple />
-            </div>
-            <div style="margin-top:10px;">
+            <div id="dz-mw"></div>
+            <div style="margin-top:12px;">
               <label class="checkbox-row"><input id="mw-brk" type="checkbox" checked /><span>文档之间自动插入分页符</span></label>
             </div>
             <div class="btn-row">
-              <button id="btn-mw" class="btn btn-primary" type="button">合并 Word 文档</button>
+              <button id="btn-mw" class="btn btn-primary" type="button">按顺序合并 Word</button>
             </div>
           </div>
           <div class="panel">
             <div class="panel-title"><span>合并多份 PPT (.pptx)</span></div>
-            <div class="file-drop">
-              <input id="mp-files" type="file" accept=".pptx" multiple />
-            </div>
-            <div class="field-hint" style="margin-top:10px;">以首份 PPT 尺寸为准顺序合并，若发现 16:9 / 4:3 混用将在日志预警。</div>
+            <div id="dz-mp"></div>
+            <div class="field-hint" style="margin-top:12px;">支持 ↑↓ 调整顺序；多份含图 PPT 自动独立隔离媒体资源避免损坏。</div>
             <div class="btn-row">
-              <button id="btn-mp" class="btn btn-primary" type="button">合并 PPT 演示文稿</button>
+              <button id="btn-mp" class="btn btn-primary" type="button">按顺序合并 PPT</button>
             </div>
           </div>
         </div>
       `;
+      const dzW = createDropZone(host.querySelector("#dz-mw"), {
+        accept: ".docx",
+        multiple: true,
+        reorderable: true,
+        title: "拖拽多份 Word 文档（支持 ↑↓ 排序）",
+      });
+      const dzP = createDropZone(host.querySelector("#dz-mp"), {
+        accept: ".pptx",
+        multiple: true,
+        reorderable: true,
+        title: "拖拽多份 PPT 演示稿（支持 ↑↓ 排序）",
+      });
       host.querySelector("#btn-mw").addEventListener("click", (e) => {
-        const files = host.querySelector("#mw-files").files;
-        if (!files || files.length < 2) return showToast("请选择至少 2 份 .docx 文件", true);
+        const files = dzW.getFiles();
+        if (files.length < 2) return showToast("请添加至少 2 份 .docx 文件", true);
         const fd = new FormData();
-        Array.from(files).forEach((f) => fd.append("files", f));
+        files.forEach((f) => fd.append("files", f));
         fd.append("params_json", JSON.stringify({ page_break_between: host.querySelector("#mw-brk").checked }));
         runJob("/api/docs/merge-word", fd, e.currentTarget);
       });
       host.querySelector("#btn-mp").addEventListener("click", (e) => {
-        const files = host.querySelector("#mp-files").files;
-        if (!files || files.length < 2) return showToast("请选择至少 2 份 .pptx 文件", true);
+        const files = dzP.getFiles();
+        if (files.length < 2) return showToast("请添加至少 2 份 .pptx 文件", true);
         const fd = new FormData();
-        Array.from(files).forEach((f) => fd.append("files", f));
+        files.forEach((f) => fd.append("files", f));
         fd.append("params_json", "{}");
         runJob("/api/docs/merge-ppt", fd, e.currentTarget);
       });
@@ -208,15 +225,13 @@ export function renderDocsView(root, ctx) {
               ? `<div class="alert alert-warn">未检测到本机 LibreOffice：仅支持将 PDF 转为 PNG / 纵向长图。安装 LibreOffice 后即可解锁 Office 文档转 PDF 与旧格式升级。</div>`
               : `<div class="alert alert-ok">本机 LibreOffice 已就绪（隔离用户配置运行，不与已打开文档冲突）。</div>`
           }
-          <div class="file-drop">
-            <input id="c-files" type="file" accept=".docx,.xlsx,.pptx,.doc,.xls,.ppt,.pdf" multiple />
-          </div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div id="dz-conv"></div>
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field">
               <label>目标输出格式</label>
               <select id="c-fmt">
                 <option value="pdf" ${loAvail ? "" : "disabled"}>PDF 文档 (.pdf)</option>
-                <option value="png">逐页高清图片 (.png)</option>
+                <option value="png">逐页高清图片 (.png，支持在线缩略图预览)</option>
                 <option value="long_png">纵向拼接长图 (_long_image.png，适合手机查阅)</option>
                 <option value="docx" ${loAvail ? "" : "disabled"}>升级为现代 Word (.docx)</option>
                 <option value="xlsx" ${loAvail ? "" : "disabled"}>升级为现代 Excel (.xlsx)</option>
@@ -234,11 +249,16 @@ export function renderDocsView(root, ctx) {
         </div>
       `;
       if (!loAvail) host.querySelector("#c-fmt").value = "png";
+      const dz = createDropZone(host.querySelector("#dz-conv"), {
+        accept: ".docx,.xlsx,.pptx,.doc,.xls,.ppt,.pdf",
+        multiple: true,
+        title: "拖拽待转换的 Office 文档或 PDF 到这里",
+      });
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const files = host.querySelector("#c-files").files;
-        if (!files || files.length === 0) return showToast("请选择待转换文件", true);
+        const files = dz.getFiles();
+        if (files.length === 0) return showToast("请选择待转换文件", true);
         const fd = new FormData();
-        Array.from(files).forEach((f) => fd.append("files", f));
+        files.forEach((f) => fd.append("files", f));
         fd.append(
           "params_json",
           JSON.stringify({

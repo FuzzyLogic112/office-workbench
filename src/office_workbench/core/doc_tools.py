@@ -10,6 +10,7 @@ from typing import Any, Callable
 import docx
 import openpyxl
 from docx.oxml.ns import qn as w_qn
+from docx.text.run import Run as DocxRun
 from pptx import Presentation
 
 from office_workbench.core.excel_ops import _is_empty, style_worksheet
@@ -305,6 +306,19 @@ def _iter_word_paragraphs(doc: docx.Document):
                         yield from _emit(cell.paragraphs)
 
 
+def _paragraph_all_runs(paragraph: Any) -> list[Any]:
+    """Return both direct runs and runs nested inside <w:hyperlink> so dry-run and apply match."""
+    runs: list[Any] = []
+    for child in paragraph._p:
+        if child.tag == w_qn("w:r"):
+            runs.append(DocxRun(child, paragraph))
+        elif child.tag == w_qn("w:hyperlink"):
+            for sub in child:
+                if sub.tag == w_qn("w:r"):
+                    runs.append(DocxRun(sub, paragraph))
+    return runs
+
+
 def _compile_replace_rules(
     params: BatchReplaceParams,
 ) -> list[tuple[re.Pattern[str], Callable[[re.Match[str]], str]]]:
@@ -368,8 +382,9 @@ def batch_replace_docs(
                                     s1 = min(len(text), m.end() + 12)
                                     snippets.append(text[s0:s1])
                     else:
-                        if p.runs:
-                            file_hits += replace_runs_preserve_style(list(p.runs), compiled)
+                        all_runs = _paragraph_all_runs(p)
+                        if all_runs:
+                            file_hits += replace_runs_preserve_style(all_runs, compiled)
                         else:
                             new_t = text
                             for pat, fn in compiled:

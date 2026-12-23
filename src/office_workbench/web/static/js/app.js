@@ -1,5 +1,6 @@
 import { apiJson, bundleUrl, downloadUrl } from "./api.js";
 import { appState, escapeHtml, showToast, statusLabel } from "./state.js";
+import { mountThemeStudio } from "./theme.js";
 import { renderDocsView } from "./views/docs.js";
 import { renderExcelView } from "./views/excel.js";
 import { renderHistoryView } from "./views/history.js";
@@ -8,13 +9,93 @@ import { renderPipelineView } from "./views/pipeline.js";
 import { renderTemplateView } from "./views/template.js";
 
 const VIEWS = {
-  overview: renderOverviewView,
-  excel: renderExcelView,
-  template: renderTemplateView,
-  docs: renderDocsView,
-  pipeline: renderPipelineView,
-  history: renderHistoryView,
+  overview: { fn: renderOverviewView, title: "工作台概览" },
+  excel: { fn: renderExcelView, title: "Excel 批处理中心" },
+  template: { fn: renderTemplateView, title: "模板批量生成" },
+  docs: { fn: renderDocsView, title: "Word & PPT 批量工具" },
+  pipeline: { fn: renderPipelineView, title: "工作流配方" },
+  history: { fn: renderHistoryView, title: "运行历史与日志" },
 };
+
+function setupPreviewModal() {
+  const backdrop = document.getElementById("preview-modal-backdrop");
+  const closeBtn = document.getElementById("btn-close-preview");
+  const close = () => backdrop?.classList.remove("open");
+  closeBtn?.addEventListener("click", close);
+  backdrop?.addEventListener("click", (e) => {
+    if (e.target === backdrop) close();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") close();
+  });
+}
+
+export async function openTablePreviewModal(runId, filename, sheetName = null) {
+  const backdrop = document.getElementById("preview-modal-backdrop");
+  const titleEl = document.getElementById("preview-modal-title");
+  const bodyEl = document.getElementById("preview-modal-body");
+  if (!backdrop || !bodyEl) return;
+
+  titleEl.textContent = `表格在线预览 · ${filename}`;
+  bodyEl.innerHTML = `<div class="field-hint">正在读取前 25 行数据...</div>`;
+  backdrop.classList.add("open");
+
+  try {
+    const qs = sheetName ? `?sheet_name=${encodeURIComponent(sheetName)}` : "";
+    const data = await apiJson(`/api/runs/${encodeURIComponent(runId)}/preview/${encodeURIComponent(filename)}${qs}`);
+    const cols = data.columns || [];
+    const rows = data.sample_rows || [];
+    const sheets = data.sheet_names || [];
+
+    bodyEl.innerHTML = `
+      <div class="sub-row" style="justify-content:space-between;margin-bottom:10px;">
+        <div class="field-hint">共 <strong>${escapeHtml(data.total_rows)}</strong> 行 · 当前预览前 ${rows.length} 行</div>
+        ${
+          sheets.length > 1
+            ? `<select id="prev-sheet-sel" style="max-width:220px;">
+                ${sheets
+                  .map(
+                    (s) =>
+                      `<option value="${escapeHtml(s)}" ${s === data.selected_sheet ? "selected" : ""}>工作表：${escapeHtml(s)}</option>`
+                  )
+                  .join("")}
+              </select>`
+            : ""
+        }
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${
+              rows.length === 0
+                ? `<tr><td colspan="${Math.max(1, cols.length)}" class="field-hint">当前工作表暂无数据行</td></tr>`
+                : rows
+                    .map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(r[c] ?? "")}</td>`).join("")}</tr>`)
+                    .join("")
+            }
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    bodyEl.querySelector("#prev-sheet-sel")?.addEventListener("change", (e) => {
+      openTablePreviewModal(runId, filename, e.target.value);
+    });
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="alert alert-danger">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+export function openImageLightbox(url, caption) {
+  const backdrop = document.getElementById("preview-modal-backdrop");
+  const titleEl = document.getElementById("preview-modal-title");
+  const bodyEl = document.getElementById("preview-modal-body");
+  if (!backdrop || !bodyEl) return;
+  titleEl.textContent = `图片预览 · ${caption}`;
+  bodyEl.innerHTML = `<img src="${escapeHtml(url)}" alt="${escapeHtml(caption)}" />`;
+  backdrop.classList.add("open");
+}
 
 export function renderRunResultPanel(container, report) {
   if (!report) {
@@ -22,6 +103,7 @@ export function renderRunResultPanel(container, report) {
     return;
   }
   const outputs = (report.outputs || []).filter((p) => !p.endsWith(".zip"));
+  const pngOutputs = outputs.filter((p) => p.toLowerCase().endsWith(".png"));
   const hasZip = (report.outputs || []).length > 0;
   const warnings = report.warnings || [];
   const steps = report.step_reports || [];
@@ -31,7 +113,7 @@ export function renderRunResultPanel(container, report) {
   container.innerHTML = `
     <div class="panel">
       <div class="panel-title">
-        <span>任务结果：<code>${escapeHtml(report.action)}</code></span>
+        <span>任务结果 · <code>${escapeHtml(report.action)}</code></span>
         <span class="badge badge-${escapeHtml(report.status)}">${escapeHtml(statusLabel(report.status))}</span>
       </div>
       <div class="field-hint">
@@ -49,7 +131,7 @@ export function renderRunResultPanel(container, report) {
       ${report.error ? `<div class="alert alert-danger">${escapeHtml(report.error)}</div>` : ""}
       ${
         steps.length > 0
-          ? `<div style="margin-top:12px;">
+          ? `<div style="margin-top:14px;">
               <strong>步骤执行明细</strong>
               <div class="table-wrap" style="margin-top:6px;">
                 <table class="data-table">
@@ -73,7 +155,7 @@ export function renderRunResultPanel(container, report) {
       }
       ${
         files.length > 0
-          ? `<div style="margin-top:12px;">
+          ? `<div style="margin-top:14px;">
               <strong>逐文件处理状态与预检明细（${files.length} 项）</strong>
               <div class="table-wrap" style="margin-top:6px;">
                 <table class="data-table">
@@ -108,7 +190,7 @@ export function renderRunResultPanel(container, report) {
       ${
         outputs.length > 0
           ? `<div style="margin-top:14px;">
-              <strong>生成文件下载（原文件未做任何修改）</strong>
+              <strong>生成文件下载与在线预览（原文件只读保护）</strong>
               <div class="btn-row">
                 ${
                   hasZip
@@ -119,10 +201,35 @@ export function renderRunResultPanel(container, report) {
                   .slice(0, 12)
                   .map((p) => {
                     const name = p.split(/[\\/]/).pop();
-                    return `<a class="btn btn-sm" href="${downloadUrl(report.run_id, p)}" download>${escapeHtml(name)}</a>`;
+                    const isTable = /\.(xlsx|xlsm|csv)$/i.test(name);
+                    return `
+                      <a class="btn btn-sm" href="${downloadUrl(report.run_id, p)}" download>${escapeHtml(name)}</a>
+                      ${
+                        isTable
+                          ? `<button type="button" class="btn btn-sm btn-preview-table" data-run="${escapeHtml(report.run_id)}" data-file="${escapeHtml(name)}">预览表格</button>`
+                          : ""
+                      }
+                    `;
                   })
                   .join("")}
               </div>
+              ${
+                pngOutputs.length > 0
+                  ? `<div class="thumb-grid">
+                      ${pngOutputs
+                        .slice(0, 8)
+                        .map((p) => {
+                          const name = p.split(/[\\/]/).pop();
+                          const u = downloadUrl(report.run_id, p);
+                          return `<div class="thumb-card" data-img="${escapeHtml(u)}" data-cap="${escapeHtml(name)}">
+                            <img src="${escapeHtml(u)}" alt="${escapeHtml(name)}" loading="lazy" />
+                            <div class="thumb-caption">${escapeHtml(name)}</div>
+                          </div>`;
+                        })
+                        .join("")}
+                    </div>`
+                  : ""
+              }
             </div>`
           : ""
       }
@@ -141,6 +248,13 @@ export function renderRunResultPanel(container, report) {
       }
     </div>
   `;
+
+  container.querySelectorAll(".btn-preview-table").forEach((btn) => {
+    btn.addEventListener("click", () => openTablePreviewModal(btn.dataset.run, btn.dataset.file));
+  });
+  container.querySelectorAll(".thumb-card").forEach((card) => {
+    card.addEventListener("click", () => openImageLightbox(card.dataset.img, card.dataset.cap));
+  });
 }
 
 export async function refreshGlobals() {
@@ -164,17 +278,25 @@ export async function refreshGlobals() {
 }
 
 export function navigateTo(viewName) {
-  if (!VIEWS[viewName]) viewName = "overview";
-  appState.activeView = viewName;
+  const entry = VIEWS[viewName] || VIEWS.overview;
+  appState.activeView = VIEWS[viewName] ? viewName : "overview";
   document.querySelectorAll(".nav-item").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === viewName);
+    btn.classList.toggle("active", btn.dataset.view === appState.activeView);
   });
+  const crumb = document.getElementById("topbar-crumb");
+  if (crumb) crumb.textContent = entry.title;
+
   const root = document.getElementById("view-root");
+  root.classList.remove("view-container");
+  void root.offsetWidth;
+  root.classList.add("view-container");
   root.innerHTML = "";
-  VIEWS[viewName](root, { renderRunResultPanel, navigateTo, refreshGlobals });
+  entry.fn(root, { renderRunResultPanel, navigateTo, refreshGlobals, openTablePreviewModal });
 }
 
 async function boot() {
+  mountThemeStudio();
+  setupPreviewModal();
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => navigateTo(btn.dataset.view));
   });

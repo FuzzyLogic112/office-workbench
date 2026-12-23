@@ -18,6 +18,7 @@ from office_workbench.models.pipeline import RecipeSpec
 
 _REF_EXACT_RE = re.compile(r"^\$\{(inputs|steps)\.([A-Za-z0-9_\-]+)(?:\.(primary_output|outputs))?\}$")
 _REF_EMBED_RE = re.compile(r"\$\{(inputs|steps)\.([A-Za-z0-9_\-]+)(?:\.(primary_output|outputs))?\}")
+_REF_VALIDATE_RE = re.compile(r"\$\{(inputs|steps)\.([^.}\s]+)(?:\.([^}\s]+))?\}")
 
 
 def load_recipe(path: Path) -> RecipeSpec:
@@ -41,7 +42,7 @@ def dump_recipe_yaml(spec: RecipeSpec) -> str:
 
 def _walk_refs(value: Any):
     if isinstance(value, str):
-        for m in _REF_EMBED_RE.finditer(value):
+        for m in _REF_VALIDATE_RE.finditer(value):
             yield m.group(1), m.group(2), m.group(3)
     elif isinstance(value, list):
         for item in value:

@@ -25,7 +25,7 @@ from office_workbench.models.excel import (
 from office_workbench.web.jobs import JobManager, stage_upload_file
 
 router = APIRouter(prefix="/api/excel", tags=["excel"])
-_XLSX_ONLY = frozenset({".xlsx", ".xlsm"})
+_XLSX_ONLY = frozenset({".xlsx", ".xlsm", ".csv"})
 
 
 def _parse_json(raw: str) -> dict:

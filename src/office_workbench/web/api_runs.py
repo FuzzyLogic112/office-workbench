@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
+from office_workbench.core.excel_ops import preview_excel
 from office_workbench.web.jobs import JobManager
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -21,6 +22,18 @@ def api_get_run(request: Request, run_id: str):
     if rep is None:
         raise HTTPException(status_code=404, detail=f"未找到任务记录：{run_id}")
     return rep.model_dump()
+
+
+@router.get("/{run_id}/preview/{filename}")
+def api_preview_output(request: Request, run_id: str, filename: str, sheet_name: str | None = None):
+    jm: JobManager = request.app.state.jobs
+    fpath = jm.resolve_output_file(run_id, filename)
+    if fpath.suffix.lower() not in {".xlsx", ".xlsm", ".csv"}:
+        raise HTTPException(status_code=400, detail="在线表格预览仅支持 .xlsx / .csv 输出文件")
+    try:
+        return preview_excel(fpath, sheet_name=sheet_name or None, max_rows=25)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"读取输出表格失败：{exc}") from exc
 
 
 @router.get("/{run_id}/download/{filename}")

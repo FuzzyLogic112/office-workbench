@@ -1,4 +1,5 @@
 import { apiPostForm, pollRun } from "../api.js";
+import { createDropZone } from "../dropzone.js";
 import { escapeHtml, showToast } from "../state.js";
 
 const TABS = [
@@ -16,20 +17,53 @@ function splitCsv(text) {
     .filter(Boolean);
 }
 
-function renderPreviewTable(host, prev) {
+function appendChipToInput(inputEl, col, multi = true) {
+  if (!inputEl) return;
+  if (!multi) {
+    inputEl.value = col;
+    return;
+  }
+  const existing = splitCsv(inputEl.value);
+  if (!existing.includes(col)) existing.push(col);
+  inputEl.value = existing.join(", ");
+}
+
+function renderPreviewTable(host, prev, onColClick = null, onSheetChange = null) {
   if (!prev) {
     host.innerHTML = "";
     return;
   }
   const cols = prev.columns || [];
   const rows = prev.sample_rows || [];
+  const sheets = prev.sheet_names || [];
   host.innerHTML = `
     <div style="margin-top:12px;">
-      <div class="field-hint" style="margin-bottom:6px;">
-        工作表：<strong>${escapeHtml(prev.selected_sheet)}</strong>（共 ${escapeHtml(prev.total_rows)} 行，${cols.length} 列）
+      <div class="sub-row" style="justify-content:space-between;margin-bottom:8px;">
+        <div class="field-hint">
+          当前表：<strong>${escapeHtml(prev.selected_sheet)}</strong>（共 ${escapeHtml(prev.total_rows)} 行，${cols.length} 列）${
+            onColClick ? " · 点击列名标签可快速填入下方输入框" : ""
+          }
+        </div>
+        ${
+          sheets.length > 1 && onSheetChange
+            ? `<select class="prev-sheet-picker" style="max-width:200px;">
+                ${sheets
+                  .map(
+                    (s) =>
+                      `<option value="${escapeHtml(s)}" ${s === prev.selected_sheet ? "selected" : ""}>工作表：${escapeHtml(s)}</option>`
+                  )
+                  .join("")}
+              </select>`
+            : ""
+        }
       </div>
-      <div class="file-chips" style="margin-bottom:8px;">
-        ${cols.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join("")}
+      <div class="file-chips" style="margin-bottom:10px;">
+        ${cols
+          .map(
+            (c) =>
+              `<button type="button" class="chip ${onColClick ? "clickable" : ""}" data-col="${escapeHtml(c)}">${escapeHtml(c)}</button>`
+          )
+          .join("")}
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -43,6 +77,15 @@ function renderPreviewTable(host, prev) {
       </div>
     </div>
   `;
+
+  if (onColClick) {
+    host.querySelectorAll(".chip.clickable").forEach((chip) => {
+      chip.addEventListener("click", () => onColClick(chip.dataset.col));
+    });
+  }
+  if (onSheetChange) {
+    host.querySelector(".prev-sheet-picker")?.addEventListener("change", (e) => onSheetChange(e.target.value));
+  }
 }
 
 export function renderExcelView(root, ctx) {
@@ -51,8 +94,8 @@ export function renderExcelView(root, ctx) {
   const draw = () => {
     root.innerHTML = `
       <div class="page-header">
-        <h1>Excel 批处理中心</h1>
-        <p>面向月底合表、按部门拆表、规范化清洗校验、新旧账表 Diff 对账与维度汇总统计。</p>
+        <h1>Excel &amp; CSV 批处理中心</h1>
+        <p>原生支持 .xlsx 与 .csv（自动识别 UTF-8 / GBK 中文编码），覆盖多表合并、拆表、清洗校验、账表 Diff 与汇总统计。</p>
       </div>
       <div class="tab-bar">
         ${TABS.map(
@@ -83,7 +126,7 @@ export function renderExcelView(root, ctx) {
         const rep = await pollRun(queued.run_id, (t) => ctx.renderRunResultPanel(resultHost, t));
         ctx.renderRunResultPanel(resultHost, rep);
         await ctx.refreshGlobals();
-        showToast(rep.status === "failed" ? "任务执行失败，请查看详情" : "Excel 任务已完成", rep.status === "failed");
+        showToast(rep.status === "failed" ? "任务执行失败，请查看详情" : "表格任务已完成", rep.status === "failed");
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -92,31 +135,35 @@ export function renderExcelView(root, ctx) {
       }
     };
 
-    const bindPreview = (fileInput, previewHost, headerInput) => {
-      fileInput.addEventListener("change", async () => {
-        const f = fileInput.files?.[0];
-        if (!f) return;
+    const mountPreviewLoader = (dz, previewHost, headerInput, onColClick, sheetHolder) => {
+      const fetchPreview = async (sheetOverride = null) => {
+        const f = dz.getFile();
+        if (!f) {
+          previewHost.innerHTML = "";
+          return;
+        }
         const fd = new FormData();
         fd.append("file", f);
         fd.append("header_row", headerInput?.value || "1");
+        if (sheetOverride) fd.append("sheet_name", sheetOverride);
         try {
           const prev = await apiPostForm("/api/excel/preview", fd);
-          renderPreviewTable(previewHost, prev);
+          if (sheetHolder) sheetHolder.sheet = prev.selected_sheet;
+          renderPreviewTable(previewHost, prev, onColClick, (nextSheet) => fetchPreview(nextSheet));
         } catch (err) {
           showToast(err.message, true);
         }
-      });
+      };
+      headerInput?.addEventListener("change", () => fetchPreview(sheetHolder?.sheet || null));
+      return fetchPreview;
     };
 
     if (activeTab === "merge") {
       host.innerHTML = `
         <div class="panel">
-          <div class="panel-title"><span>上传多个 .xlsx 表格进行合并</span></div>
-          <div class="file-drop">
-            <input id="f-merge" type="file" accept=".xlsx" multiple />
-            <div class="field-hint">支持一次选择多个部门/月份表格；单文件损坏自动跳过并提示部分成功。</div>
-          </div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div class="panel-title"><span>拖拽或选择多张 .xlsx / .csv 表格进行合并</span></div>
+          <div id="dz-merge"></div>
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field">
               <label>工作表读取模式</label>
               <select id="p-sheet-mode">
@@ -154,11 +201,18 @@ export function renderExcelView(root, ctx) {
           </div>
         </div>
       `;
+      const dz = createDropZone(host.querySelector("#dz-merge"), {
+        accept: ".xlsx,.xlsm,.csv",
+        multiple: true,
+        reorderable: true,
+        title: "拖拽多份 Excel 或 CSV 到这里（支持 ↑↓ 调整合并顺序）",
+        hint: "单文件损坏自动跳过并提示部分成功；重复列名自动消歧。",
+      });
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const files = host.querySelector("#f-merge").files;
-        if (!files || files.length === 0) return showToast("请先选择至少 1 个 Excel 文件", true);
+        const files = dz.getFiles();
+        if (files.length === 0) return showToast("请先添加至少 1 个 Excel/CSV 文件", true);
         const fd = new FormData();
-        Array.from(files).forEach((f) => fd.append("files", f));
+        files.forEach((f) => fd.append("files", f));
         fd.append(
           "params_json",
           JSON.stringify({
@@ -176,18 +230,15 @@ export function renderExcelView(root, ctx) {
       host.innerHTML = `
         <div class="panel">
           <div class="panel-title"><span>按指定列将总表拆分为多个独立表格</span></div>
-          <div class="file-drop">
-            <input id="f-split" type="file" accept=".xlsx" />
-            <div class="field-hint">选择后自动预览列名，拆分时完整保留首行表头样式与列宽。</div>
-          </div>
+          <div id="dz-split"></div>
           <div id="split-preview"></div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field">
-              <label>拆分依据列名 *</label>
+              <label>拆分依据列名 *（可直接点击上方列名标签）</label>
               <input id="p-col" type="text" placeholder="例如：部门" />
             </div>
             <div class="field">
-              <label>表头行号</label>
+              <label>表头行号（修改后自动刷新预览）</label>
               <input id="p-hr" type="number" min="1" value="1" />
             </div>
             <div class="field">
@@ -204,17 +255,32 @@ export function renderExcelView(root, ctx) {
           </div>
         </div>
       `;
-      bindPreview(host.querySelector("#f-split"), host.querySelector("#split-preview"), host.querySelector("#p-hr"));
+      const sheetState = { sheet: null };
+      let loadPrev = null;
+      const dz = createDropZone(host.querySelector("#dz-split"), {
+        accept: ".xlsx,.xlsm,.csv",
+        title: "拖拽或选择待拆分的 Excel / CSV 文件",
+        hint: "自动保留原表首行表头样式与列宽，非法文件名字符自动清洗。",
+        onChange: () => loadPrev && loadPrev(null),
+      });
+      loadPrev = mountPreviewLoader(
+        dz,
+        host.querySelector("#split-preview"),
+        host.querySelector("#p-hr"),
+        (col) => appendChipToInput(host.querySelector("#p-col"), col, false),
+        sheetState
+      );
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const f = host.querySelector("#f-split").files?.[0];
+        const f = dz.getFile();
         const col = host.querySelector("#p-col").value.trim();
-        if (!f) return showToast("请先上传 Excel 文件", true);
-        if (!col) return showToast("请填写拆分依据列名", true);
+        if (!f) return showToast("请先上传表格文件", true);
+        if (!col) return showToast("请填写或点击选择拆分依据列", true);
         const fd = new FormData();
         fd.append("file", f);
         fd.append(
           "params_json",
           JSON.stringify({
+            sheet_name: sheetState.sheet === "CSV" ? null : sheetState.sheet,
             split_column: col,
             header_row: Number(host.querySelector("#p-hr").value || 1),
             empty_group_name: host.querySelector("#p-empty").value.trim() || "未分类",
@@ -228,12 +294,22 @@ export function renderExcelView(root, ctx) {
       host.innerHTML = `
         <div class="panel">
           <div class="panel-title"><span>规则清洗与必填校验</span></div>
-          <div class="file-drop">
-            <input id="f-clean" type="file" accept=".xlsx" />
-            <div class="field-hint">输出双 Sheet（清洗后数据 + 校验异常行），无法解析的日期/数值不静默置空。</div>
-          </div>
+          <div id="dz-clean"></div>
           <div id="clean-preview"></div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div class="form-grid" style="margin-top:16px;">
+            <div class="field">
+              <label>表头行号</label>
+              <input id="p-hr" type="number" min="1" value="1" />
+            </div>
+            <div class="field">
+              <label>点击列名标签快速追加到：</label>
+              <select id="p-chip-target">
+                <option value="p-req">必填非空列</option>
+                <option value="p-dedup">去重依据列</option>
+                <option value="p-date">日期规范列</option>
+                <option value="p-num">数值清洗列</option>
+              </select>
+            </div>
             <div class="field">
               <label>去重依据列（逗号分隔）</label>
               <input id="p-dedup" type="text" placeholder="例如：工号" />
@@ -257,7 +333,7 @@ export function renderExcelView(root, ctx) {
             <div class="field">
               <label>清洗选项</label>
               <label class="checkbox-row"><input id="p-trim" type="checkbox" checked /><span>去除首尾及不可见空格</span></label>
-              <label class="checkbox-row"><input id="p-drop" type="checkbox" /><span>将异常行隔离移出「清洗后数据」（仅放行合格行）</span></label>
+              <label class="checkbox-row"><input id="p-drop" type="checkbox" /><span>将异常行隔离移出「清洗后数据」</span></label>
             </div>
           </div>
           <div class="btn-row">
@@ -265,15 +341,34 @@ export function renderExcelView(root, ctx) {
           </div>
         </div>
       `;
-      bindPreview(host.querySelector("#f-clean"), host.querySelector("#clean-preview"), null);
+      const sheetState = { sheet: null };
+      let loadPrev = null;
+      const dz = createDropZone(host.querySelector("#dz-clean"), {
+        accept: ".xlsx,.xlsm,.csv",
+        title: "拖拽或选择待清洗的 Excel / CSV 文件",
+        hint: "输出双 Sheet（清洗后数据 + 校验异常行），不静默清空非法日期或数值。",
+        onChange: () => loadPrev && loadPrev(null),
+      });
+      loadPrev = mountPreviewLoader(
+        dz,
+        host.querySelector("#clean-preview"),
+        host.querySelector("#p-hr"),
+        (col) => {
+          const targetId = host.querySelector("#p-chip-target").value;
+          appendChipToInput(host.querySelector(`#${targetId}`), col, true);
+        },
+        sheetState
+      );
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const f = host.querySelector("#f-clean").files?.[0];
-        if (!f) return showToast("请先上传待清洗 Excel", true);
+        const f = dz.getFile();
+        if (!f) return showToast("请先上传待清洗表格", true);
         const fd = new FormData();
         fd.append("file", f);
         fd.append(
           "params_json",
           JSON.stringify({
+            sheet_name: sheetState.sheet === "CSV" ? null : sheetState.sheet,
+            header_row: Number(host.querySelector("#p-hr").value || 1),
             trim_whitespace: host.querySelector("#p-trim").checked,
             dedup_columns: splitCsv(host.querySelector("#p-dedup").value),
             required_columns: splitCsv(host.querySelector("#p-req").value),
@@ -290,23 +385,22 @@ export function renderExcelView(root, ctx) {
         <div class="panel">
           <div class="panel-title"><span>双表差异对比（财务对账 / 版本核对）</span></div>
           <div class="grid-2">
-            <div class="file-drop">
-              <label><strong>旧版 Excel（基准表）*</strong></label>
-              <input id="f-old" type="file" accept=".xlsx" />
-            </div>
-            <div class="file-drop">
-              <label><strong>新版 Excel（对比表）*</strong></label>
-              <input id="f-new" type="file" accept=".xlsx" />
-            </div>
+            <div id="dz-old"></div>
+            <div id="dz-new"></div>
           </div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div id="diff-preview"></div>
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field">
-              <label>主键列名（逗号分隔，用于唯一行匹配）*</label>
+              <label>主键列名 *（逗号分隔，可点击上方列名填入）</label>
               <input id="p-keys" type="text" placeholder="例如：订单编号 或 部门, 工号" />
             </div>
             <div class="field">
               <label>限定对比列（留空默认对比全部公共列）</label>
               <input id="p-cmp" type="text" placeholder="留空表示全列对比" />
+            </div>
+            <div class="field">
+              <label>表头行号</label>
+              <input id="p-hr" type="number" min="1" value="1" />
             </div>
           </div>
           <div class="btn-row">
@@ -314,11 +408,29 @@ export function renderExcelView(root, ctx) {
           </div>
         </div>
       `;
+      const oldSheetState = { sheet: null };
+      let loadPrev = null;
+      const dzOld = createDropZone(host.querySelector("#dz-old"), {
+        accept: ".xlsx,.xlsm,.csv",
+        title: "旧版表格（基准表）*",
+        onChange: () => loadPrev && loadPrev(null),
+      });
+      const dzNew = createDropZone(host.querySelector("#dz-new"), {
+        accept: ".xlsx,.xlsm,.csv",
+        title: "新版表格（对比表）*",
+      });
+      loadPrev = mountPreviewLoader(
+        dzOld,
+        host.querySelector("#diff-preview"),
+        host.querySelector("#p-hr"),
+        (col) => appendChipToInput(host.querySelector("#p-keys"), col, true),
+        oldSheetState
+      );
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const oldF = host.querySelector("#f-old").files?.[0];
-        const newF = host.querySelector("#f-new").files?.[0];
+        const oldF = dzOld.getFile();
+        const newF = dzNew.getFile();
         const keys = splitCsv(host.querySelector("#p-keys").value);
-        if (!oldF || !newF) return showToast("请同时上传旧版和新版 Excel 文件", true);
+        if (!oldF || !newF) return showToast("请同时上传旧版和新版表格文件", true);
         if (keys.length === 0) return showToast("请至少填写一个主键列名", true);
         const fd = new FormData();
         fd.append("old_file", oldF);
@@ -326,6 +438,8 @@ export function renderExcelView(root, ctx) {
         fd.append(
           "params_json",
           JSON.stringify({
+            old_sheet: oldSheetState.sheet === "CSV" ? null : oldSheetState.sheet,
+            header_row: Number(host.querySelector("#p-hr").value || 1),
             key_columns: keys,
             compare_columns: splitCsv(host.querySelector("#p-cmp").value),
           })
@@ -336,17 +450,18 @@ export function renderExcelView(root, ctx) {
       host.innerHTML = `
         <div class="panel">
           <div class="panel-title"><span>分组汇总统计</span></div>
-          <div class="file-drop">
-            <input id="f-agg" type="file" accept=".xlsx" />
-            <div class="field-hint">选择后自动预览列名，支持多维分组、总计行和自动插入柱状图。</div>
-          </div>
+          <div id="dz-agg"></div>
           <div id="agg-preview"></div>
-          <div class="form-grid" style="margin-top:14px;">
+          <div class="form-grid" style="margin-top:16px;">
             <div class="field">
-              <label>分组维度列（逗号分隔）*</label>
-              <input id="p-grp" type="text" placeholder="例如：部门" />
+              <label>表头行号</label>
+              <input id="p-hr" type="number" min="1" value="1" />
             </div>
             <div class="field">
+              <label>分组维度列 *（点击上方列名可快速填入）</label>
+              <input id="p-grp" type="text" placeholder="例如：部门" />
+            </div>
+            <div class="field full">
               <label>聚合规则（每行一条：列名:sum|mean|count|min|max）*</label>
               <textarea id="p-aggs" class="mono" rows="3" placeholder="销售额:sum&#10;完成率:mean"></textarea>
             </div>
@@ -360,9 +475,23 @@ export function renderExcelView(root, ctx) {
           </div>
         </div>
       `;
-      bindPreview(host.querySelector("#f-agg"), host.querySelector("#agg-preview"), null);
+      const sheetState = { sheet: null };
+      let loadPrev = null;
+      const dz = createDropZone(host.querySelector("#dz-agg"), {
+        accept: ".xlsx,.xlsm,.csv",
+        title: "拖拽或选择待汇总的 Excel / CSV 文件",
+        hint: "自动输出千分位两位小数格式、总计行与柱状图。",
+        onChange: () => loadPrev && loadPrev(null),
+      });
+      loadPrev = mountPreviewLoader(
+        dz,
+        host.querySelector("#agg-preview"),
+        host.querySelector("#p-hr"),
+        (col) => appendChipToInput(host.querySelector("#p-grp"), col, true),
+        sheetState
+      );
       host.querySelector("#btn-run").addEventListener("click", (e) => {
-        const f = host.querySelector("#f-agg").files?.[0];
+        const f = dz.getFile();
         const groups = splitCsv(host.querySelector("#p-grp").value);
         const aggs = host
           .querySelector("#p-aggs")
@@ -374,13 +503,15 @@ export function renderExcelView(root, ctx) {
             return { column, func };
           })
           .filter((x) => x.column);
-        if (!f) return showToast("请先上传 Excel 文件", true);
+        if (!f) return showToast("请先上传表格文件", true);
         if (groups.length === 0 || aggs.length === 0) return showToast("请填写分组列和至少一条聚合规则", true);
         const fd = new FormData();
         fd.append("file", f);
         fd.append(
           "params_json",
           JSON.stringify({
+            sheet_name: sheetState.sheet === "CSV" ? null : sheetState.sheet,
+            header_row: Number(host.querySelector("#p-hr").value || 1),
             group_by: groups,
             aggregations: aggs,
             include_total_row: host.querySelector("#p-tot").checked,

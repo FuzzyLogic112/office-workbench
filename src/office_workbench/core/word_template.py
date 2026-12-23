@@ -16,12 +16,14 @@ from office_workbench.core.excel_ops import (
     _read_sheet_table,
     _read_sheet_table_with_rows,
     _try_parse_numeric,
+    get_tabular_sheet_names,
 )
 from office_workbench.core.sandbox import RunSandbox
 from office_workbench.models.common import FileResult, PreflightResult, RunReport, WarningItem, utc_now_iso
 from office_workbench.models.template import WordRenderParams
 
 _GROUPED_BUILTINS = frozenset({"rows", "summary", "_group_", "_row_index"})
+_SUMMARY_ROW_LABELS = frozenset({"总计", "合计", "total", "grand total"})
 
 
 def _format_cell_value(
@@ -81,10 +83,7 @@ def inspect_word_template(
 
     tpl = DocxTemplate(str(template_path))
     raw_vars = sorted(tpl.get_undeclared_template_variables())
-
-    wb = openpyxl.load_workbook(excel_path, data_only=True)
-    sheet_names = list(wb.sheetnames)
-    wb.close()
+    sheet_names = get_tabular_sheet_names(excel_path)
 
     selected, headers, indexed_rows, _ = _read_sheet_table_with_rows(
         excel_path, sheet_name=sheet_name, header_row=header_row
@@ -143,10 +142,19 @@ def inspect_word_template(
 
 
 def _compute_group_summary(headers: list[str], group_rows: list[dict[str, Any]]) -> dict[str, Any]:
-    summary: dict[str, Any] = {"count": len(group_rows)}
+    # Exclude pre-existing total/summary rows so aggregated inputs are never double-counted
+    first_col = headers[0] if headers else None
+    effective_rows = [
+        r
+        for r in group_rows
+        if not (first_col and str(r.get(first_col, "")).strip().lower() in _SUMMARY_ROW_LABELS)
+    ]
+    if not effective_rows:
+        effective_rows = group_rows
+    summary: dict[str, Any] = {"count": len(effective_rows)}
     for col in headers:
         nums: list[float] = []
-        for r in group_rows:
+        for r in effective_rows:
             ok, parsed = _try_parse_numeric(r.get(col))
             if ok and parsed is not None:
                 nums.append(float(parsed))
@@ -214,9 +222,10 @@ def render_word_batch(
     try:
         probe_tpl = DocxTemplate(str(template_path))
         tpl_vars = sorted(probe_tpl.get_undeclared_template_variables())
+        valid_mapped = {k for k, v in params.column_mapping.items() if v in headers}
         available_keys = (
             set(headers)
-            | set(params.column_mapping.keys())
+            | valid_mapped
             | set(params.extra_context.keys())
             | _GROUPED_BUILTINS
         )

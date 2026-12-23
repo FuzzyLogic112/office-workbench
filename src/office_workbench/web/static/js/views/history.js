@@ -19,27 +19,30 @@ export function renderHistoryView(root, ctx) {
             ? `<div class="field-hint">暂无历史运行记录。</div>`
             : `<div class="table-wrap">
                 <table class="data-table">
-                  <thead><tr><th>任务 ID</th><th>动作</th><th>状态</th><th>耗时</th><th>警告数</th><th>操作</th></tr></thead>
+                  <thead><tr><th>任务 ID</th><th>动作</th><th>状态</th><th>耗时 / 警告</th><th>操作</th></tr></thead>
                   <tbody>
                     ${runs
-                      .map(
-                        (r) => `<tr>
-                          <td><code>${escapeHtml(r.run_id)}</code></td>
+                      .map((r) => {
+                        const shortId = (r.run_id || "").length > 18 ? `${r.run_id.slice(9)}` : r.run_id;
+                        const warnCnt = (r.warnings || []).length;
+                        return `<tr>
+                          <td><code title="${escapeHtml(r.run_id)}">${escapeHtml(shortId)}</code></td>
                           <td><code>${escapeHtml(r.action)}</code></td>
                           <td><span class="badge badge-${escapeHtml(r.status)}">${escapeHtml(statusLabel(r.status))}</span></td>
-                          <td>${escapeHtml(r.duration_ms || 0)} ms</td>
-                          <td>${(r.warnings || []).length}</td>
-                          <td>
-                            <button class="btn btn-sm btn-inspect-run" data-id="${escapeHtml(r.run_id)}" type="button">详情</button>
-                            ${
-                              (r.outputs || []).length > 0
-                                ? `<a class="btn btn-sm" href="${bundleUrl(r.run_id)}" download>ZIP</a>`
-                                : ""
-                            }
-                            <button class="btn btn-sm btn-danger btn-del-run" data-id="${escapeHtml(r.run_id)}" type="button">删除</button>
+                          <td>${escapeHtml(r.duration_ms || 0)} ms${warnCnt > 0 ? ` · ${warnCnt} 警告` : ""}</td>
+                          <td class="actions-cell">
+                            <div class="btn-group">
+                              <button class="btn btn-sm btn-inspect-run" data-id="${escapeHtml(r.run_id)}" type="button">详情</button>
+                              ${
+                                (r.outputs || []).length > 0
+                                  ? `<a class="btn btn-sm" href="${bundleUrl(r.run_id)}" download>ZIP</a>`
+                                  : ""
+                              }
+                              <button class="btn btn-sm btn-danger btn-del-run" data-id="${escapeHtml(r.run_id)}" type="button">删除</button>
+                            </div>
                           </td>
-                        </tr>`
-                      )
+                        </tr>`;
+                      })
                       .join("")}
                   </tbody>
                 </table>

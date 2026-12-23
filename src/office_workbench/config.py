@@ -7,6 +7,8 @@ from pathlib import Path
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset(
     {
         ".xlsx",
+        ".xlsm",
+        ".csv",
         ".docx",
         ".pptx",
         ".doc",
