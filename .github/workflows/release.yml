@@ -10,6 +10,11 @@ on:
         description: "Release tag (e.g. v1.0.0)"
         required: true
         default: "v1.0.0"
+      only_windows_full:
+        description: "Only build & attach Windows Full-Portable (with embedded LibreOffice) to existing tag"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -17,6 +22,7 @@ permissions:
 jobs:
   test:
     name: Unit & Integration Tests
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_windows_full }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -227,6 +233,7 @@ jobs:
 
   publish-release:
     name: Publish Multi-Platform GitHub Release
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.only_windows_full }}
     needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-24.04
     steps:
@@ -271,3 +278,64 @@ jobs:
             > 校验文件完整性请核对 `SHA256SUMS.txt`。
           files: |
             release-assets/*
+
+  build-windows-full:
+    name: Build Windows x64 Full-Portable (Embedded LibreOffice)
+    if: ${{ always() && (github.event_name == 'push' && needs.publish-release.result == 'success' || (github.event_name == 'workflow_dispatch' && (inputs.only_windows_full || needs.publish-release.result == 'success'))) }}
+    needs: [publish-release]
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Determine release tag
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Install LibreOffice & Python build dependencies
+        shell: pwsh
+        run: |
+          choco install libreoffice-fresh -y --no-progress
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+      - name: Build Full-Portable Windows bundle with embedded LibreOffice
+        run: python scripts/build_portable.py
+      - name: Smoke test embedded LibreOffice inside frozen exe (stripped PATH)
+        shell: pwsh
+        run: |
+          $chk = "$PWD\win_full_check.json"
+          $oldPath = $env:PATH
+          $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
+          $p = Start-Process -FilePath "$PWD\dist\织办工作台\织办工作台.exe" `
+            -ArgumentList "--headless-check","--port","8785","--check-file",$chk `
+            -WorkingDirectory "$PWD\dist\织办工作台" -Wait -PassThru
+          $env:PATH = $oldPath
+          if ($p.ExitCode -ne 0) { throw "Full-Portable headless check failed with code $($p.ExitCode)" }
+          $json = Get-Content $chk -Raw | ConvertFrom-Json
+          Write-Output ($json | ConvertTo-Json)
+          if (-not $json.libreoffice_bundled) { throw "Expected libreoffice_bundled=true!" }
+          Remove-Item -Force -Recurse -ErrorAction SilentlyContinue "dist\织办工作台\runs","dist\织办工作台\user_recipes","dist\织办工作台\workbench.log"
+      - name: Compress Full-Portable ZIP and attach to GitHub Release
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          New-Item -ItemType Directory -Force -Path dist\release | Out-Null
+          $zipName = "OfficeWorkbench-$tag-Windows-x64-Full-Portable.zip"
+          $zipPath = "dist\release\$zipName"
+          7z a -tzip -mx=5 $zipPath "dist\织办工作台"
+          gh release upload $tag $zipPath --clobber
+          $shaFile = "dist\release\SHA256SUMS.txt"
+          gh release download $tag -p "SHA256SUMS.txt" -O $shaFile
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $lines = (Get-Content $shaFile) | Where-Object { $_ -notmatch [regex]::Escape($zipName) }
+          $lines += "$hash  $zipName"
+          [System.IO.File]::WriteAllText((Resolve-Path $shaFile).Path, (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+          gh release upload $tag $shaFile --clobber
+          Get-Content $shaFile
