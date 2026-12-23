@@ -23,8 +23,18 @@ def _redirect_windowed_stdio(log_dir: Path) -> None:
     log_path = log_dir / "workbench.log"
     if sys.stdout is None:
         sys.stdout = open(log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    elif hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     if sys.stderr is None:
         sys.stderr = open(log_path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    elif hasattr(sys.stderr, "reconfigure"):
+        try:
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
 
 def _open_folder(path: Path) -> None:
