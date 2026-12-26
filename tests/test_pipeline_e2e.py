@@ -135,6 +135,34 @@ def test_pipeline_halts_on_partial_success_and_validation_gate(tmp_path: Path):
     assert len(rep2.step_reports) == 1
 
 
+def test_pipeline_stops_when_required_column_is_absent(tmp_path: Path):
+    roster = tmp_path / "roster.csv"
+    roster.write_text("姓名,工号\n张三,E001\n", encoding="utf-8")
+    spec = RecipeSpec(
+        id="check_roster",
+        name="名单校验",
+        inputs={"roster": RecipeInputSpec(type="file")},
+        steps=[
+            RecipeStepSpec(
+                id="clean",
+                action="excel.clean",
+                params={"file": "${inputs.roster}", "required_columns": ["姓名", "部门"], "drop_invalid_rows": True},
+            ),
+            RecipeStepSpec(
+                id="split",
+                action="excel.split",
+                params={"file": "${steps.clean.primary_output}", "split_column": "姓名"},
+            ),
+        ],
+    )
+    sb = RunSandbox.create(tmp_path / "runs", "pipeline.run")
+    report = run_pipeline(spec, {"roster": str(roster)}, sb)
+    assert report.status == "failed"
+    assert "部门" in report.error
+    assert not report.outputs
+    assert [step["step_id"] for step in report.step_reports] == ["clean"]
+
+
 def test_pipeline_skips_optional_libreoffice_step_when_unavailable(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(converter, "detect_libreoffice", lambda configured=None: None)
     wb = openpyxl.Workbook()
