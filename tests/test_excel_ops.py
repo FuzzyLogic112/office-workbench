@@ -175,6 +175,32 @@ def test_clean_excel_keeps_or_drops_invalid_rows_and_reports_anomalies(tmp_path:
     assert wb_drop["校验异常行"].max_row == 3
 
 
+def test_clean_refuses_incomplete_dedup_key(tmp_path: Path):
+    src = _write_xlsx(tmp_path / "roster.xlsx", [["团队", "姓名"], ["A", "张三"], ["A", "李四"]])
+    sb = RunSandbox.create(tmp_path / "runs", "excel.clean")
+    report = clean_excel(src, ExcelCleanParams(dedup_columns=["团队", "工号"]), sb)
+
+    assert report.status == "failed"
+    assert "工号" in report.error
+    assert any(w.code == "MISSING_COLUMN" for w in report.warnings)
+    assert not report.outputs and not list(sb.outputs_dir.iterdir())
+
+
+def test_clean_preserves_multiline_csv_keys_before_dedup(tmp_path: Path):
+    src = tmp_path / "projects.csv"
+    src.write_bytes('项目,姓名\r\n"AB\nCD",张三\r\nABCD,李四\r\nABCD,王五\r\n'.encode("utf-8-sig"))
+    sb = RunSandbox.create(tmp_path / "runs", "excel.clean")
+    params = ExcelCleanParams(dedup_columns=["项目"], dedup_keep="last", date_columns=["日期"])
+    report = clean_excel(src, params, sb)
+
+    assert report.status == "success"
+    assert report.metrics["removed_duplicates"] == 1
+    assert any(w.code == "MISSING_COLUMN" for w in report.warnings)
+    assert list(openpyxl.load_workbook(report.primary_output).active.values) == [
+        ("项目", "姓名"), ("AB\nCD", "张三"), ("ABCD", "王五")
+    ]
+
+
 def test_diff_excels_highlights_changes_and_rejects_duplicate_keys(tmp_path: Path):
     old_f = _write_xlsx(
         tmp_path / "old.xlsx",

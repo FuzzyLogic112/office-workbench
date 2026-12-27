@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import csv
+import io
 import math
 import re
 import time
@@ -146,7 +147,7 @@ def _read_csv_with_rows(
     if text is None:
         text = raw_bytes.decode("utf-8", errors="replace")
 
-    raw_rows = list(csv.reader(text.splitlines()))
+    raw_rows = list(csv.reader(io.StringIO(text, newline="")))
     if len(raw_rows) < header_row:
         return "CSV", [], [], []
 
@@ -645,12 +646,29 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
         sandbox.save_report(report)
         return report
 
-    rows = [r for _, r in indexed_rows]
-    # Validate referenced columns exist (warn if missing rather than silent ignore)
-    all_referenced = set(params.dedup_columns + params.date_columns + params.numeric_columns + params.required_columns)
-    for col in sorted(all_referenced):
-        if col not in headers:
-            warnings.append(WarningItem(code="MISSING_COLUMN", message=f"清洗规则引用的列「{col}」在表中不存在", file=file.name))
+    # A partial dedup key can merge unrelated rows. Missing required columns
+    # would also let every row bypass validation in downstream recipes.
+    mandatory = set(params.dedup_columns + params.required_columns)
+    missing = mandatory.union(params.date_columns, params.numeric_columns).difference(headers)
+    for col in sorted(missing):
+        warnings.append(WarningItem(code="MISSING_COLUMN", message=f"清洗规则引用的列「{col}」在表中不存在", file=file.name))
+
+    missing_mandatory = missing & mandatory
+    if missing_mandatory:
+        msg = f"缺少去重或必填列：{', '.join(sorted(missing_mandatory))}，已停止清洗"
+        report = RunReport(
+            run_id=sandbox.run_id,
+            action="excel.clean",
+            status="failed",
+            finished_at=utc_now_iso(),
+            duration_ms=int((time.perf_counter() - t0) * 1000),
+            params=params.model_dump(),
+            files=[FileResult(input_name=file.name, status="failed", error=msg)],
+            warnings=warnings,
+            error=msg,
+        )
+        sandbox.save_report(report)
+        return report
 
     col_index = {h: i for i, h in enumerate(headers)}
     cleaned_records: list[tuple[int, list[Any]]] = []
@@ -666,10 +684,9 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
         cleaned_records.append((excel_row_num, new_row))
 
     # Step 2: deduplication
-    dedup_cols = [c for c in params.dedup_columns if c in col_index]
     removed_duplicates = 0
-    if dedup_cols:
-        key_indices = [col_index[c] for c in dedup_cols]
+    if params.dedup_columns:
+        key_indices = [col_index[c] for c in params.dedup_columns]
         seen_keys: dict[tuple[Any, ...], int] = {}
         deduped: list[tuple[int, list[Any]]] = []
         if params.dedup_keep == "first":
@@ -720,8 +737,6 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
                 row_issues.append((col, row[ci], "无法解析为有效数值"))
 
         for col in params.required_columns:
-            if col not in col_index:
-                continue
             ci = col_index[col]
             if _is_empty(row[ci]):
                 row_issues.append((col, row[ci], "必填列为空"))
@@ -771,7 +786,7 @@ def clean_excel(file: Path, params: ExcelCleanParams, sandbox: RunSandbox) -> Ru
         files=[FileResult(input_name=file.name, status="success", output_path=str(out_path))],
         warnings=warnings,
         metrics={
-            "input_rows": len(rows),
+            "input_rows": len(indexed_rows),
             "output_rows": len(valid_rows),
             "removed_duplicates": removed_duplicates,
             "anomaly_count": len(anomaly_row_set),
